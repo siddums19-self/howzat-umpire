@@ -520,6 +520,7 @@ export class StadiumBuilder {
   private scene: THREE.Scene;
   private pitchMesh!: THREE.Mesh;
   private outfieldMat!: THREE.MeshStandardMaterial;
+  private scoreGroup!: THREE.Group;
   private sightscreenMat = new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.9 });
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
@@ -1065,7 +1066,15 @@ export class StadiumBuilder {
     g.add(frame, screen);
     g.position.set(-34, 33, GC_Z - 112);
     g.lookAt(0, 8, GC_Z);
+    this.scoreGroup = g;
     this.scene.add(g);
+  }
+
+  /** Center the big-screen scoreboard above the sight screen in portrait mode so it stays in frame. */
+  public setPortrait(portrait: boolean): void {
+    if (!this.scoreGroup) return;
+    this.scoreGroup.position.set(portrait ? 0 : -34, 33, GC_Z - 112);
+    this.scoreGroup.lookAt(0, 8, GC_Z);
   }
 
   /** Big-screen scoreboard: over.ball, umpire points and the decision timer. */

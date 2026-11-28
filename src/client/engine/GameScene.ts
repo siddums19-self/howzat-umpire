@@ -514,6 +514,7 @@ export class GameScene {
 
     const aspect = w / h;
     this.cameraCtrl?.setPortrait(aspect < 1);
+    this.stadium?.setPortrait(aspect < 1);
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);

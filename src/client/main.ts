@@ -47,6 +47,7 @@ let streakSubmitted = false;
 let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
 let streakEntries: { id: string; name: string; streak: number; points: number; isGuest: boolean }[] = [];
 let streakLoading = false;
+let showScoringPopup = false;
 let matchSeed = Math.floor(Date.now() % 1000000);
 let currentOver = 1;
 let ballInOver = 0;
@@ -301,6 +302,7 @@ function startMatch(settings: MatchSettings): void {
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
+  showScoringPopup = true;
   uiState = 'ready';
   scene.applyMatchEnvironment(settings.conditions, settings.pitch, settings.format);
   scene.setCameraView(settings.camera);
@@ -309,6 +311,7 @@ function startMatch(settings: MatchSettings): void {
 
 /** Stop everything about the current match and show the home screen. */
 function leaveMatch(): void {
+  showScoringPopup = false;
   cancelAnimationFrame(decisionTimerRaf);
   clearMpNextCountdown();
   if (mpActive) {
@@ -347,6 +350,7 @@ function goHome(): void {
 }
 
 function startDecisionTimer(): void {
+  showScoringPopup = false;
   cancelAnimationFrame(decisionTimerRaf);
   const tick = () => {
     if (uiState !== 'deciding') return;
@@ -372,6 +376,7 @@ function startDecisionTimer(): void {
 }
 
 function bowlNextBall(): void {
+  showScoringPopup = false;
   audio.unlock();
   audio.playUiClick();
 
@@ -690,6 +695,35 @@ function overBallText(): string {
   return `${Math.max(0, currentOver - 1)}.${Math.max(0, Math.min(6, ballInOver))}`;
 }
 
+function scoringPopupHtml(): string {
+  const modeLabel = mpActive
+    ? 'Multiplayer'
+    : matchSettings.streakMode
+      ? 'Streak Challenge'
+      : 'Quick Play';
+  const widesLine =
+    matchSettings.callMode === 'lbw_wides'
+      ? `<li><strong>Wide / Fair:</strong> Balls missing the body show <em>WIDE / FAIR</em>; Wides add an extra ball.</li>`
+      : '';
+  const streakLine = matchSettings.streakMode
+    ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct). 1st wrong call ends run!</li>`
+    : '';
+  return `
+    <div class="result-card" style="max-width:340px;text-align:left;pointer-events:auto;">
+      <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">📋 ${modeLabel} Scoring</div>
+      <ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;">
+        <li><strong>Fast Call (&le; 3.0s):</strong> +5 pts</li>
+        <li><strong>Standard Call (3.0s – 5.0s):</strong> +3 pts</li>
+        <li><strong>Wrong / Time Out:</strong> 0 pts</li>
+        <li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>
+        ${widesLine}
+        ${streakLine}
+      </ul>
+      <button id="btn-close-scoring" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">Got it</button>
+    </div>
+  `;
+}
+
 function renderHud(caption = ''): void {
   scene.updateScoreboard(overBallText(), totalPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
   const accuracy = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
@@ -704,6 +738,8 @@ function renderHud(caption = ''): void {
   let centerHtml = '';
   if (contextLost) {
     centerHtml = `<div class="caption-banner">Restoring WebGL Context...</div>`;
+  } else if (showScoringPopup && uiState !== 'deciding' && uiState !== 'match_over') {
+    centerHtml = scoringPopupHtml();
   } else if (uiState === 'ready' && !mpActive && upcomingOver()) {
     centerHtml = overIntroHtml();
   } else if (uiState === 'over_view') {
@@ -884,6 +920,7 @@ function renderHud(caption = ''): void {
       </div>
       <div style="display:flex;gap:8px;align-items:flex-start;">
         ${mpBoardHtml}
+        ${uiState === 'ready' || uiState === 'result' ? `<button id="btn-scoring-help" class="hud-home" aria-label="Scoring Rules" title="Scoring Rules">?</button>` : ''}
         <button id="btn-home" class="hud-home" aria-label="Home" title="Home">🏠</button>
         ${appSettings.showFps ? `<div class="hud-pill" id="fps-meter">${fpsText}</div>` : ''}
       </div>
@@ -915,6 +952,18 @@ function renderHud(caption = ''): void {
   document.getElementById('btn-rematch')?.addEventListener('click', () => mpClient?.rematch());
   document.getElementById('btn-back-menu')?.addEventListener('click', leaveMatch);
   document.getElementById('btn-home')?.addEventListener('click', goHome);
+  document.getElementById('btn-close-scoring')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playUiClick();
+    showScoringPopup = false;
+    renderHud();
+  });
+  document.getElementById('btn-scoring-help')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playUiClick();
+    showScoringPopup = !showScoringPopup;
+    renderHud();
+  });
   document.getElementById('btn-out')?.addEventListener('click', () => submitDecision('OUT'));
   document.getElementById('btn-not-out')?.addEventListener('click', () => submitDecision('NOT_OUT'));
   document.getElementById('btn-wide')?.addEventListener('click', () => submitDecision('WIDE'));
