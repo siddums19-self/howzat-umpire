@@ -465,7 +465,7 @@ import { WebSocket, WebSocketServer } from "ws";
 // src/shared/constants.ts
 var PITCH_LENGTH = 20.12;
 var WIDE_OFF_OFFSET = 0.89;
-var WIDE_LEG_OFFSET = 0.55;
+var WIDE_LEG_OFFSET = 0.48;
 var STUMP_HEIGHT = 0.711;
 var STUMP_WIDTH = 0.2286;
 var HALF_STUMP_WIDTH = STUMP_WIDTH / 2;
@@ -1351,7 +1351,13 @@ function solveForTarget(ctx) {
     const offSide = randBool(rng, 0.65);
     const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
     wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
-    const offset = isWide ? baseLine + randRange(rng, 0.1, 0.34) : baseLine - randRange(rng, 0.09, 0.24);
+    const tight = randBool(rng, 0.8);
+    let offset;
+    if (offSide) {
+      offset = isWide ? baseLine + (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22)) : baseLine - (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22));
+    } else {
+      offset = isWide ? baseLine + (tight ? randRange(rng, 0.03, 0.1) : randRange(rng, 0.11, 0.18)) : baseLine - (tight ? randRange(rng, 0.03, 0.12) : randRange(rng, 0.12, 0.16));
+    }
     targetStumpsX = offSide ? -legSign * offset : legSign * offset;
     shot = "no_shot";
   } else if (targetTruth === "OUT") {
