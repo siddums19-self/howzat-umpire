@@ -1,4 +1,4 @@
-import { CameraView, Conditions, MatchFormat, PitchType } from './types';
+import { CallMode, CameraView, Conditions, MatchFormat, PitchType } from './types';
 
 export interface MpPlayerSummary {
   id: string;
@@ -17,6 +17,7 @@ export interface MpRoomSettings {
   format: MatchFormat;
   overs: 1 | 3 | 5;
   camera: CameraView;
+  callMode?: CallMode;
 }
 
 export function normalizeRoomCode(raw: string): string {

@@ -313,6 +313,8 @@ export class GameScene {
     // Replay is always Umpire FPV: show the keeper again, re-run the action without appeals
     this.players.setKeeperVisible(true);
     this.players.clearAppeal();
+    const rMode = verdict.missesBody ? 'wide' : 'lbw';
+    this.cameraCtrl.setReplayMode(rMode);
     this.replayVis.show(this.currentSim, verdict, this.currentParams.batsmanHand);
     this.replayVerdict = verdict;
     this.stumpsHit = false;
@@ -320,7 +322,7 @@ export class GameScene {
     // slow motion (0.4x) from release until the ball crosses the stumps, then a short hold
     this.replayDuration = Math.max(2.0, this.replayVis.endTime / 0.4 + 1.1);
     // ghost the batsman so the ball's path behind the pad is visible
-    this.players.setBatsmanOpacity(0.35);
+    this.players.setBatsmanOpacity(rMode === 'lbw' ? 0.35 : 1.0);
   }
 
   private sampleTrajectory(samples: TrajectorySample[], t: number, out: THREE.Vector3): void {
@@ -365,7 +367,7 @@ export class GameScene {
       else this.sampleTrajectory(this.currentSim.predictedSamples, slowT, this.tmpVec);
       this.ballMesh.position.copy(this.tmpVec);
       this.replayVis.setProgress(slowT, this.tmpVec.z);
-      if (!this.stumpsHit && this.replayVerdict && slowT >= this.replayVis.endTime - 1e-3 && this.replayVerdict.wickets !== 'missing') {
+      if (!this.stumpsHit && this.replayVerdict && !this.replayVerdict.missesBody && slowT >= this.replayVis.endTime - 1e-3 && this.replayVerdict.wickets !== 'missing') {
         this.stumpsHit = true;
         this.stadium.dislodgeStumps(this.currentSim.stumpsPos.x, this.currentSim.stumpsPos.y, this.replayVerdict.wickets === 'umpires_call');
         if (this.replayVerdict.wickets === 'hitting') this.audio.playStumpsHit();
@@ -429,10 +431,12 @@ export class GameScene {
 
       if (!this.impactTriggered && t >= this.currentSim.impactTime) {
         this.impactTriggered = true;
-        this.audio.playPadImpact(
-          this.currentParams.hasEdge,
-          this.currentParams.difficulty === 'easy'
-        );
+        if (!this.currentParams.missesBody) {
+          this.audio.playPadImpact(
+            this.currentParams.hasEdge,
+            this.currentParams.difficulty === 'easy'
+          );
+        }
       }
 
       if (!this.appealTriggered && t >= this.currentSim.impactTime + 0.15) {

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH } from '@shared/constants';
+import { BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH, WIDE_OFF_OFFSET } from '@shared/constants';
 import { BatsmanHand, LbwVerdict, SimulationResult, TrajectorySample } from '@shared/types';
 
 function makeLabelSprite(text: string, color: string): THREE.Sprite {
@@ -65,7 +65,23 @@ export class ReplayVisualizer {
     this.clear();
     this.group.visible = true;
 
-    this.buildBands(batsmanHand);
+    if (verdict.missesBody) {
+      const wx = verdict.wideLineX ?? WIDE_OFF_OFFSET;
+      const wideLine = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.06, 2.6),
+        new THREE.MeshBasicMaterial({
+          color: verdict.isWide ? COLOR_RED : COLOR_GREEN,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+        })
+      );
+      wideLine.rotation.x = -Math.PI / 2;
+      wideLine.position.set(wx, 0.016, 0.05);
+      this.group.add(wideLine);
+    } else {
+      this.buildBands(batsmanHand);
+    }
 
     // 2. Actual path (thick tube), white -> blue where it deviates from its natural line
     const actualPts: THREE.Vector3[] = [];

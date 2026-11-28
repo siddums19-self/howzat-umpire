@@ -3,6 +3,7 @@ export type PitchType = 'green' | 'dusty' | 'bouncy' | 'flat';
 export type MatchFormat = 'test' | 'limited';
 export type Difficulty = 'easy' | 'realistic';
 export type CameraView = 'fpv' | 'broadcast' | 'keeper' | 'square_leg';
+export type CallMode = 'lbw_only' | 'lbw_wides';
 
 export type BowlerArm = 'right' | 'left';
 /** fast | fast-medium | seam (medium-fast) | finger spin | wrist spin */
@@ -21,8 +22,8 @@ export type ShotType =
 export type PitchingZone = 'in_line' | 'outside_off' | 'outside_leg' | 'full_toss';
 export type ImpactZone = 'in_line' | 'outside_off' | 'outside_leg' | 'umpires_call';
 export type WicketZone = 'hitting' | 'missing' | 'umpires_call';
-export type LbwTruth = 'OUT' | 'NOT_OUT' | 'UMPIRES_CALL';
-export type UmpireDecision = 'OUT' | 'NOT_OUT';
+export type LbwTruth = 'OUT' | 'NOT_OUT' | 'UMPIRES_CALL' | 'WIDE' | 'FAIR';
+export type UmpireDecision = 'OUT' | 'NOT_OUT' | 'WIDE' | 'FAIR';
 
 export interface Vec3 {
   x: number;
@@ -83,6 +84,12 @@ export interface DeliveryParams {
   variation?: string;
   /** Length bucket, e.g. "Good length" */
   lengthLabel?: string;
+  /** True when the ball misses the batsman's body and passes to the keeper (Wide or Fair check) */
+  missesBody?: boolean;
+  /** True when the ball is bowled outside the wide guideline */
+  isWide?: boolean;
+  /** X coordinate of the relevant wide guideline */
+  wideLineX?: number;
 }
 
 export interface TrajectorySample {
@@ -123,6 +130,12 @@ export interface LbwVerdict {
   reason: string;
   /** Minimum distance in metres from any boundary (for Easy mode / DRS obviousness) */
   minMargin: number;
+  /** True when the ball missed the batsman's body (Wide vs Fair) */
+  missesBody?: boolean;
+  /** True when the ball passed outside the wide guideline */
+  isWide?: boolean;
+  /** X coordinate of the relevant wide guideline */
+  wideLineX?: number;
 }
 
 export interface MatchSettings {
@@ -132,4 +145,6 @@ export interface MatchSettings {
   overs: 1 | 3 | 5;
   difficulty: Difficulty;
   camera: CameraView;
+  callMode?: CallMode;
+  streakMode?: boolean;
 }

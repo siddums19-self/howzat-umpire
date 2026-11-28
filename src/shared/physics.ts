@@ -119,8 +119,8 @@ export function simulateDelivery(params: DeliveryParams): SimulationResult {
       }
     }
 
-    // Check pad impact
-    if (!impacted && pos.z <= params.padTarget.z) {
+    // Check pad impact (deliveries that miss the body pass cleanly to the keeper)
+    if (!impacted && !params.missesBody && pos.z <= params.padTarget.z) {
       const denom = prevPos.z - pos.z;
       const alpha = denom > 1e-6 ? (prevPos.z - params.padTarget.z) / denom : 1;
       impactTime = prevT + alpha * PHYSICS_DT;
@@ -143,6 +143,19 @@ export function simulateDelivery(params: DeliveryParams): SimulationResult {
         vel.y += params.edgeDeflection.y;
         edgeApplied = true;
       }
+    } else if (!impacted && params.missesBody && pos.z <= 0) {
+      const denom = prevPos.z - pos.z;
+      const alpha = denom > 1e-6 ? prevPos.z / denom : 1;
+      impactTime = prevT + alpha * PHYSICS_DT;
+      impactPos = {
+        x: prevPos.x + alpha * (pos.x - prevPos.x),
+        y: Math.max(BALL_RADIUS, prevPos.y + alpha * (pos.y - prevPos.y)),
+        z: 0,
+      };
+      preImpactVel = cloneVec3(vel);
+      impacted = true;
+      ballDeadTime = impactTime + 0.35;
+      deadRecorded = true;
     }
 
     // Downsample stored trajectory slightly? Keep 120Hz (every 2nd step) or all 240Hz;

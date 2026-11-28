@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { AuthedRequest, requireAuth } from '../auth';
 import { getDb } from '../db';
@@ -85,5 +86,46 @@ statsRouter.post('/ball', requireAuth, async (req: AuthedRequest, res) => {
   } catch (err) {
     console.error('[Stats] POST error:', err);
     res.status(500).json({ error: 'Failed to update stats' });
+  }
+});
+
+statsRouter.post('/streak', async (req, res) => {
+  try {
+    const { name, streak, points, callMode, isGuest } = req.body ?? {};
+    const cleanName = String(name ?? 'Umpire').trim().slice(0, 24) || 'Umpire';
+    const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
+    const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
+    if (cleanStreak <= 0) {
+      res.status(400).json({ error: 'Streak must be at least 1' });
+      return;
+    }
+    const entry = {
+      id: crypto.randomUUID(),
+      name: cleanName,
+      streak: cleanStreak,
+      points: cleanPoints,
+      callMode: callMode === 'lbw_wides' ? 'lbw_wides' : 'lbw_only',
+      isGuest: Boolean(isGuest),
+      createdAt: new Date().toISOString(),
+    };
+    await getDb().saveStreakEntry(entry);
+    res.json({ ok: true, entry });
+  } catch (err) {
+    console.error('[Stats] POST /streak error:', err);
+    res.status(500).json({ error: 'Failed to save streak' });
+  }
+});
+
+statsRouter.get('/leaderboard', async (req, res) => {
+  try {
+    const period = String(req.query.period ?? 'daily');
+    const now = Date.now();
+    const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1;
+    const sinceIso = new Date(now - days * 86_400_000).toISOString();
+    const entries = await getDb().getTopStreaks(sinceIso, 10);
+    res.json({ period, entries });
+  } catch (err) {
+    console.error('[Stats] GET /leaderboard error:', err);
+    res.status(500).json({ error: 'Failed to load leaderboard' });
   }
 });

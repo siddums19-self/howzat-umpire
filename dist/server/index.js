@@ -50,6 +50,7 @@ var InMemoryDb = class {
   careers = /* @__PURE__ */ new Map();
   stats = /* @__PURE__ */ new Map();
   matches = /* @__PURE__ */ new Map();
+  streaks = [];
   async getUserByEmail(email) {
     const lower = email.toLowerCase();
     for (const u of this.users.values()) {
@@ -77,6 +78,12 @@ var InMemoryDb = class {
   }
   async saveMatchRecord(matchId, data) {
     this.matches.set(matchId, data);
+  }
+  async saveStreakEntry(entry) {
+    this.streaks.push(entry);
+  }
+  async getTopStreaks(sinceIso, limit) {
+    return this.streaks.filter((e) => e.createdAt >= sinceIso).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
   }
 };
 var FirestoreDb = class {
@@ -115,6 +122,13 @@ var FirestoreDb = class {
   }
   async saveMatchRecord(matchId, data) {
     await this.fs.collection("matches").doc(matchId).set(data);
+  }
+  async saveStreakEntry(entry) {
+    await this.fs.collection("streaks").doc(entry.id).set(entry);
+  }
+  async getTopStreaks(sinceIso, limit) {
+    const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
+    return snap.docs.map((d) => d.data()).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
   }
 };
 var dbInstance = null;
@@ -327,6 +341,7 @@ careerRouter.put("/", requireAuth, async (req, res) => {
 });
 
 // src/server/routes/stats.ts
+import crypto3 from "crypto";
 import { Router as Router3 } from "express";
 var statsRouter = Router3();
 statsRouter.get("/", requireAuth, async (req, res) => {
@@ -403,13 +418,54 @@ statsRouter.post("/ball", requireAuth, async (req, res) => {
     res.status(500).json({ error: "Failed to update stats" });
   }
 });
+statsRouter.post("/streak", async (req, res) => {
+  try {
+    const { name, streak, points, callMode, isGuest } = req.body ?? {};
+    const cleanName = String(name ?? "Umpire").trim().slice(0, 24) || "Umpire";
+    const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
+    const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
+    if (cleanStreak <= 0) {
+      res.status(400).json({ error: "Streak must be at least 1" });
+      return;
+    }
+    const entry = {
+      id: crypto3.randomUUID(),
+      name: cleanName,
+      streak: cleanStreak,
+      points: cleanPoints,
+      callMode: callMode === "lbw_wides" ? "lbw_wides" : "lbw_only",
+      isGuest: Boolean(isGuest),
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    await getDb().saveStreakEntry(entry);
+    res.json({ ok: true, entry });
+  } catch (err) {
+    console.error("[Stats] POST /streak error:", err);
+    res.status(500).json({ error: "Failed to save streak" });
+  }
+});
+statsRouter.get("/leaderboard", async (req, res) => {
+  try {
+    const period = String(req.query.period ?? "daily");
+    const now = Date.now();
+    const days = period === "monthly" ? 30 : period === "weekly" ? 7 : 1;
+    const sinceIso = new Date(now - days * 864e5).toISOString();
+    const entries = await getDb().getTopStreaks(sinceIso, 10);
+    res.json({ period, entries });
+  } catch (err) {
+    console.error("[Stats] GET /leaderboard error:", err);
+    res.status(500).json({ error: "Failed to load leaderboard" });
+  }
+});
 
 // src/server/ws/MultiplayerServer.ts
-import crypto3 from "crypto";
+import crypto4 from "crypto";
 import { WebSocket, WebSocketServer } from "ws";
 
 // src/shared/constants.ts
 var PITCH_LENGTH = 20.12;
+var WIDE_OFF_OFFSET = 0.89;
+var WIDE_LEG_OFFSET = 0.55;
 var STUMP_HEIGHT = 0.711;
 var STUMP_WIDTH = 0.2286;
 var HALF_STUMP_WIDTH = STUMP_WIDTH / 2;
@@ -478,7 +534,7 @@ function isObviousCase(verdict) {
 function resolveDRS(input) {
   const { seed, decision, verdict, drsState } = input;
   const nextDrsState = { ...drsState };
-  if (decision === null) {
+  if (decision === null || decision === "WIDE" || decision === "FAIR" || verdict.truth === "WIDE" || verdict.truth === "FAIR") {
     return {
       reviewed: false,
       reviewingTeam: null,
@@ -924,7 +980,7 @@ function simulateDelivery(params) {
         vel.z *= 1 - 2.8 * PHYSICS_DT;
       }
     }
-    if (!impacted && pos.z <= params.padTarget.z) {
+    if (!impacted && !params.missesBody && pos.z <= params.padTarget.z) {
       const denom = prevPos.z - pos.z;
       const alpha = denom > 1e-6 ? (prevPos.z - params.padTarget.z) / denom : 1;
       impactTime = prevT + alpha * PHYSICS_DT;
@@ -944,6 +1000,19 @@ function simulateDelivery(params) {
         vel.y += params.edgeDeflection.y;
         edgeApplied = true;
       }
+    } else if (!impacted && params.missesBody && pos.z <= 0) {
+      const denom = prevPos.z - pos.z;
+      const alpha = denom > 1e-6 ? prevPos.z / denom : 1;
+      impactTime = prevT + alpha * PHYSICS_DT;
+      impactPos = {
+        x: prevPos.x + alpha * (pos.x - prevPos.x),
+        y: Math.max(BALL_RADIUS, prevPos.y + alpha * (pos.y - prevPos.y)),
+        z: 0
+      };
+      preImpactVel = cloneVec3(vel);
+      impacted = true;
+      ballDeadTime = impactTime + 0.35;
+      deadRecorded = true;
     }
     if (step % 2 === 0 || impacted) {
       samples.push({ t, pos: cloneVec3(pos), vel: cloneVec3(vel) });
@@ -1174,12 +1243,26 @@ function generateDelivery(options) {
     pitch,
     format,
     difficulty,
-    forcedTarget
+    forcedTarget,
+    callMode = "lbw_only"
   } = options;
   const rng = mulberry32(seed);
   const legSign = batsmanHand === "right" ? 1 : -1;
+  let missesBody = false;
+  let isWide = false;
+  if (callMode === "lbw_wides") {
+    const extraRng = mulberry32(hashSeed(seed, 777));
+    const r = extraRng();
+    if (r < 0.13) {
+      missesBody = true;
+      isWide = true;
+    } else if (r < 0.22) {
+      missesBody = true;
+      isWide = false;
+    }
+  }
   let targetTruth;
-  if (forcedTarget) {
+  if (forcedTarget && forcedTarget !== "WIDE" && forcedTarget !== "FAIR") {
     targetTruth = forcedTarget;
   } else if (difficulty === "realistic" && randBool(rng, 0.17)) {
     targetTruth = "UMPIRES_CALL";
@@ -1197,7 +1280,9 @@ function generateDelivery(options) {
     difficulty,
     targetTruth,
     legSign,
-    attempt: 0
+    attempt: 0,
+    missesBody,
+    isWide
   });
 }
 function solveForTarget(ctx) {
@@ -1212,7 +1297,9 @@ function solveForTarget(ctx) {
     difficulty,
     targetTruth,
     legSign,
-    attempt
+    attempt,
+    missesBody,
+    isWide
   } = ctx;
   const rng = mulberry32(hashSeed(seed, attempt + 1));
   let notOutReason = "missing_off";
@@ -1284,11 +1371,19 @@ function solveForTarget(ctx) {
   let padZ = shot === "forward_defence" || shot === "drive_miss" || shot === "sweep_miss" ? randRange(rng, 1.65, 2.05) : randRange(rng, 1.15, 1.5);
   const marginPad = difficulty === "easy" ? BALL_DIAMETER + 0.025 : 0.025;
   let targetStumpsX = 0;
+  let wideLineX;
   const [lenLo, lenHi] = lengthRange(lengthKey, bowler.isSpinner);
   let targetBounceZ = randRange(rng, lenLo, lenHi);
   if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
   if (realistic && attempt < 4 && lengthKey !== "yorker" && randBool(rng, 0.05)) targetBounceZ = 0.3;
-  if (targetTruth === "OUT") {
+  if (missesBody) {
+    const offSide = randBool(rng, 0.65);
+    const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
+    wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
+    const offset = isWide ? baseLine + randRange(rng, 0.1, 0.34) : baseLine - randRange(rng, 0.09, 0.24);
+    targetStumpsX = offSide ? -legSign * offset : legSign * offset;
+    shot = "no_shot";
+  } else if (targetTruth === "OUT") {
     const maxStumpX = difficulty === "easy" ? HALF_STUMP_WIDTH * 0.55 : HALF_STUMP_WIDTH * 0.92;
     targetStumpsX = randRange(rng, -maxStumpX, maxStumpX);
   } else if (targetTruth === "UMPIRES_CALL") {
@@ -1316,8 +1411,8 @@ function solveForTarget(ctx) {
         break;
     }
   }
-  const batFirst = targetTruth === "NOT_OUT" && notOutReason === "bat_first";
-  const batAfterPad = !batFirst && randBool(rng, 0.08);
+  const batFirst = !missesBody && targetTruth === "NOT_OUT" && notOutReason === "bat_first";
+  const batAfterPad = !missesBody && !batFirst && randBool(rng, 0.08);
   const hasEdge = batFirst || batAfterPad;
   const edgeDeflection = hasEdge ? {
     x: (randBool(rng, 0.5) ? 1 : -1) * (difficulty === "easy" ? 0.9 : 0.35),
@@ -1357,8 +1452,11 @@ function solveForTarget(ctx) {
     batAfterPad,
     hasEdge,
     edgeDeflection,
-    appealIntensity: rng(),
-    variation: variation.name
+    appealIntensity: missesBody ? rng() * 0.2 : rng(),
+    variation: variation.name,
+    missesBody,
+    isWide,
+    wideLineX
   };
   let sim = simulateDelivery(params);
   if (targetBounceZ > 1) {
@@ -1404,9 +1502,31 @@ function solveForTarget(ctx) {
       sim = simulateDelivery(params);
     }
   }
-  const verdict = evaluateLBW(sim, params);
-  if (verdict.truth !== targetTruth && attempt < 12) {
-    return solveForTarget({ ...ctx, attempt: attempt + 1 });
+  let verdict = evaluateLBW(sim, params);
+  if (missesBody) {
+    verdict = {
+      truth: isWide ? "WIDE" : "FAIR",
+      pitching: "outside_off",
+      impact: "outside_off",
+      wickets: "missing",
+      batFirst: false,
+      batAfterPad: false,
+      shotOffered: false,
+      reason: isWide ? "WIDE \u2014 ball passed outside the wide guideline" : "FAIR DELIVERY \u2014 ball passed inside the wide guideline",
+      minMargin: 0.15,
+      missesBody: true,
+      isWide,
+      wideLineX
+    };
+  } else {
+    if (verdict.truth !== targetTruth && attempt < 12) {
+      return solveForTarget({ ...ctx, attempt: attempt + 1 });
+    }
+    verdict = {
+      ...verdict,
+      missesBody: false,
+      isWide: false
+    };
   }
   let lengthLabel = "Full toss";
   if (sim.bouncePos) {
@@ -1458,7 +1578,7 @@ function scoreDecision(decision, decisionTimeSec, truth, review = null) {
   if (review?.reviewed && review.overturned) {
     return { points: -REVIEW_OVERTURNED_PENALTY, correct: false, timedOut: false, reviewAdjust: -REVIEW_OVERTURNED_PENALTY };
   }
-  const isCorrect = truth === "UMPIRES_CALL" ? true : decision === truth;
+  const isCorrect = truth === "UMPIRES_CALL" ? decision === "OUT" || decision === "NOT_OUT" : decision === truth;
   if (!isCorrect) {
     return { points: 0, correct: false, timedOut: false, reviewAdjust: 0 };
   }
@@ -1558,7 +1678,8 @@ var MultiplayerServer = class {
         pitch: s.pitch ?? "flat",
         format: s.format ?? "test",
         overs: s.overs ?? 3,
-        camera: s.camera ?? "fpv"
+        camera: s.camera ?? "fpv",
+        callMode: s.callMode ?? "lbw_wides"
       };
       const host = {
         id: userId,
@@ -1585,6 +1706,8 @@ var MultiplayerServer = class {
         currentOver: 1,
         ballInOver: 0,
         ballIndex: 0,
+        legalBalls: 0,
+        lastWasWide: false,
         overPlan: null,
         currentBallSeed: 0,
         currentVerdict: null,
@@ -1679,14 +1802,16 @@ var MultiplayerServer = class {
     const conditionsList = ["day", "night", "overcast"];
     const pitchList = ["green", "dusty", "bouncy", "flat"];
     const formatList = ["test", "limited"];
-    const code = `RND-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`;
+    const code = `RND-${crypto4.randomBytes(2).toString("hex").toUpperCase()}`;
     const settings = {
       conditions: conditionsList[Math.floor(Math.random() * conditionsList.length)],
       pitch: pitchList[Math.floor(Math.random() * pitchList.length)],
       format: formatList[Math.floor(Math.random() * formatList.length)],
       overs: 3,
-      camera: "fpv"
+      camera: "fpv",
       // Locked to Umpire FPV for random multiplayer
+      callMode: "lbw_wides"
+      // Online Random always mixes LBW and Wides
     };
     const players = batch.map((b) => ({
       id: b.userId,
@@ -1734,6 +1859,8 @@ var MultiplayerServer = class {
       currentOver: 1,
       ballInOver: 0,
       ballIndex: 0,
+      legalBalls: 0,
+      lastWasWide: false,
       overPlan: null,
       currentBallSeed: 0,
       currentVerdict: null,
@@ -1776,6 +1903,8 @@ var MultiplayerServer = class {
     room.currentOver = 1;
     room.ballInOver = 0;
     room.ballIndex = 0;
+    room.legalBalls = 0;
+    room.lastWasWide = false;
     for (const p of room.players) {
       p.points = 0;
       p.correct = 0;
@@ -1799,7 +1928,7 @@ var MultiplayerServer = class {
     clearTimeout(room.nextBallTimer);
     room.awaitingNext = false;
     const totalBalls = room.settings.overs * 6;
-    if (room.ballIndex >= totalBalls) {
+    if (room.legalBalls >= totalBalls) {
       room.state = "finished";
       this.broadcast(room, {
         type: "match_end",
@@ -1808,7 +1937,9 @@ var MultiplayerServer = class {
       return;
     }
     room.ballIndex++;
-    room.ballInOver++;
+    if (!room.lastWasWide) {
+      room.ballInOver++;
+    }
     if (room.ballInOver > 6) {
       room.currentOver++;
       room.ballInOver = 1;
@@ -1816,13 +1947,14 @@ var MultiplayerServer = class {
         p.drsState = createInitialDrsState();
       }
     }
-    if (!room.overPlan || room.ballInOver === 1) {
+    if (!room.overPlan || room.ballInOver === 1 && !room.lastWasWide) {
       room.overPlan = planOver(hashSeed(room.matchSeed, room.currentOver));
     }
     const swapped = room.overPlan.switchAtBall !== null && room.ballInOver >= room.overPlan.switchAtBall;
     const bowlingSide = swapped ? room.overPlan.initialSide === "over" ? "around" : "over" : room.overPlan.initialSide;
-    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver);
+    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver, room.ballIndex);
     room.currentTarget = targetForBall(room.overPlan, room.ballInOver, "realistic");
+    const callMode = room.settings.callMode ?? "lbw_wides";
     const gen = generateDelivery({
       seed: room.currentBallSeed,
       bowler: room.overPlan.bowler,
@@ -1832,9 +1964,14 @@ var MultiplayerServer = class {
       pitch: room.settings.pitch,
       format: room.settings.format,
       difficulty: "realistic",
-      forcedTarget: room.currentTarget
+      forcedTarget: room.currentTarget,
+      callMode
     });
     room.currentVerdict = gen.verdict;
+    room.lastWasWide = gen.verdict.truth === "WIDE";
+    if (!room.lastWasWide) {
+      room.legalBalls++;
+    }
     for (const p of room.players) {
       if (p.isBot) {
         const acc = p.botAccuracy ?? 0.75;
@@ -1845,6 +1982,10 @@ var MultiplayerServer = class {
           botDec = Math.random() < 0.5 ? "OUT" : "NOT_OUT";
         } else if (pickCorrect) {
           botDec = gen.verdict.truth;
+        } else if (gen.verdict.truth === "WIDE") {
+          botDec = "FAIR";
+        } else if (gen.verdict.truth === "FAIR") {
+          botDec = "WIDE";
         } else {
           botDec = gen.verdict.truth === "OUT" ? "NOT_OUT" : "OUT";
         }
@@ -1862,7 +2003,8 @@ var MultiplayerServer = class {
       bowlingSide,
       batsmanHand: room.overPlan.batsmanHand,
       switchNotice: room.overPlan.switchAtBall === room.ballInOver,
-      target: room.currentTarget
+      target: room.currentTarget,
+      callMode
     });
     room.ballTimer = setTimeout(() => this.finishBall(room), 10500);
   }

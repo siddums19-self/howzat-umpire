@@ -43,6 +43,8 @@ interface Room {
   currentOver: number;
   ballInOver: number;
   ballIndex: number;
+  legalBalls: number;
+  lastWasWide: boolean;
   overPlan: OverPlan | null;
   currentTarget?: LbwTruth;
   currentBallSeed: number;
@@ -162,6 +164,7 @@ export class MultiplayerServer {
         format: s.format ?? 'test',
         overs: s.overs ?? 3,
         camera: s.camera ?? 'fpv',
+        callMode: s.callMode ?? 'lbw_wides',
       };
       const host: RoomPlayer = {
         id: userId,
@@ -188,6 +191,8 @@ export class MultiplayerServer {
         currentOver: 1,
         ballInOver: 0,
         ballIndex: 0,
+        legalBalls: 0,
+        lastWasWide: false,
         overPlan: null,
         currentBallSeed: 0,
         currentVerdict: null,
@@ -302,6 +307,7 @@ export class MultiplayerServer {
       format: formatList[Math.floor(Math.random() * formatList.length)],
       overs: 3,
       camera: 'fpv', // Locked to Umpire FPV for random multiplayer
+      callMode: 'lbw_wides', // Online Random always mixes LBW and Wides
     };
 
     const players: RoomPlayer[] = batch.map((b) => ({
@@ -353,6 +359,8 @@ export class MultiplayerServer {
       currentOver: 1,
       ballInOver: 0,
       ballIndex: 0,
+      legalBalls: 0,
+      lastWasWide: false,
       overPlan: null,
       currentBallSeed: 0,
       currentVerdict: null,
@@ -399,6 +407,8 @@ export class MultiplayerServer {
     room.currentOver = 1;
     room.ballInOver = 0;
     room.ballIndex = 0;
+    room.legalBalls = 0;
+    room.lastWasWide = false;
     for (const p of room.players) {
       p.points = 0;
       p.correct = 0;
@@ -423,7 +433,7 @@ export class MultiplayerServer {
     clearTimeout(room.nextBallTimer);
     room.awaitingNext = false;
     const totalBalls = room.settings.overs * 6;
-    if (room.ballIndex >= totalBalls) {
+    if (room.legalBalls >= totalBalls) {
       room.state = 'finished';
       this.broadcast(room, {
         type: 'match_end',
@@ -433,7 +443,9 @@ export class MultiplayerServer {
     }
 
     room.ballIndex++;
-    room.ballInOver++;
+    if (!room.lastWasWide) {
+      room.ballInOver++;
+    }
     if (room.ballInOver > 6) {
       room.currentOver++;
       room.ballInOver = 1;
@@ -441,7 +453,7 @@ export class MultiplayerServer {
         p.drsState = createInitialDrsState();
       }
     }
-    if (!room.overPlan || room.ballInOver === 1) {
+    if (!room.overPlan || (room.ballInOver === 1 && !room.lastWasWide)) {
       room.overPlan = planOver(hashSeed(room.matchSeed, room.currentOver));
     }
 
@@ -453,8 +465,9 @@ export class MultiplayerServer {
         : 'over'
       : room.overPlan.initialSide;
 
-    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver);
+    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver, room.ballIndex);
     room.currentTarget = targetForBall(room.overPlan, room.ballInOver, 'realistic');
+    const callMode = room.settings.callMode ?? 'lbw_wides';
     const gen = generateDelivery({
       seed: room.currentBallSeed,
       bowler: room.overPlan.bowler,
@@ -465,8 +478,13 @@ export class MultiplayerServer {
       format: room.settings.format,
       difficulty: 'realistic',
       forcedTarget: room.currentTarget,
+      callMode,
     });
     room.currentVerdict = gen.verdict;
+    room.lastWasWide = gen.verdict.truth === 'WIDE';
+    if (!room.lastWasWide) {
+      room.legalBalls++;
+    }
 
     // Resolve bots immediately for their reaction time
     for (const p of room.players) {
@@ -479,6 +497,10 @@ export class MultiplayerServer {
           botDec = Math.random() < 0.5 ? 'OUT' : 'NOT_OUT';
         } else if (pickCorrect) {
           botDec = gen.verdict.truth;
+        } else if (gen.verdict.truth === 'WIDE') {
+          botDec = 'FAIR';
+        } else if (gen.verdict.truth === 'FAIR') {
+          botDec = 'WIDE';
         } else {
           botDec = gen.verdict.truth === 'OUT' ? 'NOT_OUT' : 'OUT';
         }
@@ -498,6 +520,7 @@ export class MultiplayerServer {
       batsmanHand: room.overPlan.batsmanHand,
       switchNotice: room.overPlan.switchAtBall === room.ballInOver,
       target: room.currentTarget,
+      callMode,
     });
 
     // Timeout safety if a human takes too long (runup up to 2.6s + flight/ball-dead ~1.8s + 5s decision + latency)

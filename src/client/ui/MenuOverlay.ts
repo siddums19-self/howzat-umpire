@@ -6,6 +6,7 @@ import {
   TIER_THRESHOLDS,
 } from '@shared/career';
 import {
+  CallMode,
   CameraView,
   Conditions,
   Difficulty,
@@ -40,7 +41,7 @@ export interface MenuCallbacks {
   onSettingsChange: (s: AppSettings) => void;
 }
 
-type Screen = 'auth' | 'signup' | 'home' | 'quickplay' | 'career' | 'stats' | 'settings' | 'multiplayer';
+type Screen = 'auth' | 'signup' | 'home' | 'quickplay' | 'career' | 'stats' | 'settings' | 'multiplayer' | 'leaderboard';
 
 export class MenuOverlay {
   private el: HTMLDivElement;
@@ -110,6 +111,11 @@ export class MenuOverlay {
       this.render();
       return true;
     }
+    if (this.screen === 'leaderboard') {
+      this.screen = this.isGuest ? 'quickplay' : 'home';
+      this.render();
+      return true;
+    }
     if (['quickplay', 'career', 'stats', 'settings', 'multiplayer'].includes(this.screen)) {
       this.screen = 'home';
       this.render();
@@ -139,6 +145,7 @@ export class MenuOverlay {
     else if (this.screen === 'stats') this.renderStats();
     else if (this.screen === 'settings') this.renderSettings();
     else if (this.screen === 'multiplayer') this.renderMultiplayer();
+    else if (this.screen === 'leaderboard') void this.renderLeaderboard('daily');
   }
 
   private renderAuth(): void {
@@ -346,6 +353,20 @@ export class MenuOverlay {
             </select>
           </div>
           <div class="form-group">
+            <label>Play Mode</label>
+            <select class="form-select" id="qp-mode">
+              <option value="standard">Standard (Overs)</option>
+              <option value="streak">Streak (Sudden Death)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Calls</label>
+            <select class="form-select" id="qp-calls">
+              <option value="lbw_wides" selected>LBW and Wides</option>
+              <option value="lbw_only">LBW Only</option>
+            </select>
+          </div>
+          <div class="form-group">
             <label>Difficulty</label>
             <select class="form-select" id="qp-diff">
               <option value="realistic">Realistic</option>
@@ -363,11 +384,13 @@ export class MenuOverlay {
           </div>
         </div>
         <button class="menu-btn success" id="btn-start-qp">Start Match</button>
+        <button class="menu-btn" id="btn-qp-leaderboard">🏆 Top 10 Streaks</button>
         <button class="menu-btn secondary" id="btn-qp-back">${this.isGuest ? 'Back to Login' : 'Back'}</button>
       </div>
     `;
 
     document.getElementById('btn-start-qp')?.addEventListener('click', () => {
+      const streakMode = (document.getElementById('qp-mode') as HTMLSelectElement).value === 'streak';
       const settings: MatchSettings = {
         conditions: (document.getElementById('qp-cond') as HTMLSelectElement).value as Conditions,
         pitch: (document.getElementById('qp-pitch') as HTMLSelectElement).value as PitchType,
@@ -375,9 +398,16 @@ export class MenuOverlay {
         overs: Number((document.getElementById('qp-overs') as HTMLSelectElement).value) as 1 | 3 | 5,
         difficulty: (document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty,
         camera: (document.getElementById('qp-cam') as HTMLSelectElement).value as CameraView,
+        callMode: (document.getElementById('qp-calls') as HTMLSelectElement).value as CallMode,
+        streakMode,
       };
       this.hide();
       this.callbacks.onStartQuickPlay(settings);
+    });
+
+    document.getElementById('btn-qp-leaderboard')?.addEventListener('click', () => {
+      this.screen = 'leaderboard';
+      this.render();
     });
 
     document.getElementById('btn-qp-back')?.addEventListener('click', () => {
@@ -591,7 +621,7 @@ export class MenuOverlay {
         <h2 class="menu-title">Multiplayer</h2>
         <p class="menu-sub">All players judge the exact same deliveries.</p>
         ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
-        <button class="menu-btn success" id="btn-mp-random">Online Random (3 Overs)</button>
+        <button class="menu-btn success" id="btn-mp-random">Online Random (3 Overs · LBW &amp; Wides)</button>
         ${this.mpQueueStatus ? `<div style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
 
         <hr style="border-color:rgba(255,255,255,0.1);margin:14px 0;" />
@@ -620,6 +650,9 @@ export class MenuOverlay {
           </select>
           <select class="form-select" id="mp-cam">
             <option value="fpv">Umpire FPV</option><option value="broadcast">Broadcast</option><option value="keeper">Keeper</option><option value="square_leg">Square-leg</option>
+          </select>
+          <select class="form-select" id="mp-calls">
+            <option value="lbw_wides" selected>LBW and Wides</option><option value="lbw_only">LBW Only</option>
           </select>
         </div>
         <button class="menu-btn" id="btn-mp-create">Create Private Room</button>
@@ -656,6 +689,7 @@ export class MenuOverlay {
         format: (document.getElementById('mp-format') as HTMLSelectElement).value as MatchFormat,
         overs: Number((document.getElementById('mp-overs') as HTMLSelectElement).value) as 1 | 3 | 5,
         camera: (document.getElementById('mp-cam') as HTMLSelectElement).value as CameraView,
+        callMode: (document.getElementById('mp-calls') as HTMLSelectElement).value as CallMode,
       };
       this.mpClient?.createRoom(settings);
     });
@@ -665,5 +699,52 @@ export class MenuOverlay {
       this.screen = 'home';
       this.render();
     });
+  }
+
+  private async renderLeaderboard(period: 'daily' | 'weekly' | 'monthly'): Promise<void> {
+    const localBest = Number(localStorage.getItem('howzat_guest_best_streak') || '0');
+    this.el.innerHTML = `
+      <div class="menu-card">
+        <h2 class="menu-title">🏆 Top 10 Streaks</h2>
+        <div style="display:flex;gap:6px;margin-bottom:10px;">
+          <button class="menu-btn ${period === 'daily' ? 'success' : 'secondary'}" data-lb="daily" style="margin:0;padding:8px;">Daily</button>
+          <button class="menu-btn ${period === 'weekly' ? 'success' : 'secondary'}" data-lb="weekly" style="margin:0;padding:8px;">Weekly</button>
+          <button class="menu-btn ${period === 'monthly' ? 'success' : 'secondary'}" data-lb="monthly" style="margin:0;padding:8px;">Monthly</button>
+        </div>
+        <div id="lb-rows" style="font-size:13px;min-height:120px;">Loading...</div>
+        ${localBest > 0 ? `<div class="menu-sub" style="margin-top:8px;">Your saved local best streak: <strong>${localBest}</strong></div>` : ''}
+        <button class="menu-btn secondary" id="btn-lb-back">Back</button>
+      </div>
+    `;
+    this.el.querySelectorAll('[data-lb]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly');
+      });
+    });
+    document.getElementById('btn-lb-back')?.addEventListener('click', () => {
+      this.screen = this.isGuest ? 'quickplay' : 'home';
+      this.render();
+    });
+
+    const rowsEl = document.getElementById('lb-rows');
+    if (!rowsEl) return;
+    try {
+      const data = await ApiClient.getStreakLeaderboard(period);
+      if (data.entries.length === 0) {
+        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No streaks recorded for this ${period} window yet.</div>`;
+      } else {
+        rowsEl.innerHTML = data.entries
+          .map(
+            (e, i) =>
+              `<div class="stat-box" style="display:flex;justify-content:space-between;margin-bottom:5px;padding:6px 10px;">
+                <span>#${i + 1} <strong>${e.name}</strong>${e.isGuest ? ' (Guest)' : ''}</span>
+                <span>🔥 ${e.streak} · ${e.points} pts</span>
+              </div>`
+          )
+          .join('');
+      }
+    } catch {
+      rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">Could not reach server leaderboard.</div>`;
+    }
   }
 }

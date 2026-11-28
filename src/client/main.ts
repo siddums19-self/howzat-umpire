@@ -5,8 +5,8 @@ import { bowlerTypeLabel } from '@shared/bowling';
 import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/deliveryStats';
 import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
 import { hashSeed } from '@shared/prng';
-import { scoreDecision } from '@shared/scoring';
-import { CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
+import { scoreDecision, scoreStreakBall } from '@shared/scoring';
+import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
 import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
@@ -39,7 +39,14 @@ let matchSettings: MatchSettings = {
 let activeCareerAssignment: CareerAssignment | null = null;
 let totalPoints = 0;
 let ballsJudged = 0;
+let legalBallsJudged = 0;
+let repeatBallForWide = false;
 let correctCount = 0;
+let currentStreak = 0;
+let streakSubmitted = false;
+let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
+let streakEntries: { id: string; name: string; streak: number; points: number; isGuest: boolean }[] = [];
+let streakLoading = false;
 let matchSeed = Math.floor(Date.now() % 1000000);
 let currentOver = 1;
 let ballInOver = 0;
@@ -215,6 +222,7 @@ const menu = new MenuOverlay(
         overs: settings.overs,
         difficulty: 'realistic',
         camera: settings.camera,
+        callMode: settings.callMode ?? 'lbw_wides',
       });
 
       // Hook into ws messages during match
@@ -238,6 +246,7 @@ const menu = new MenuOverlay(
             format: matchSettings.format,
             difficulty: 'realistic',
             forcedTarget: (msg.target as LbwTruth | undefined) ?? undefined,
+            callMode: (msg.callMode as CallMode | undefined) ?? matchSettings.callMode ?? 'lbw_wides',
           });
           currentParams = gen.params;
           currentStats = computeDeliveryStats(gen.params, gen.simulation);
@@ -283,7 +292,12 @@ function startMatch(settings: MatchSettings): void {
   ballInOver = 0;
   totalPoints = 0;
   ballsJudged = 0;
+  legalBallsJudged = 0;
+  repeatBallForWide = false;
   correctCount = 0;
+  currentStreak = 0;
+  streakSubmitted = false;
+  streakEntries = [];
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
@@ -362,28 +376,32 @@ function bowlNextBall(): void {
   audio.playUiClick();
 
   const totalBalls = matchSettings.overs * 6;
-  if (ballsJudged >= totalBalls) {
+  if (!matchSettings.streakMode && legalBallsJudged >= totalBalls) {
     uiState = 'match_over';
     renderHud();
     return;
   }
 
   // End of an over: show the next bowler's type first, then bowl on the next tap
-  if (ballInOver >= 6 && uiState === 'result') {
+  if (ballInOver >= 6 && !repeatBallForWide && uiState === 'result') {
     uiState = 'ready';
     scene.clearOverSummary();
     renderHud();
     return;
   }
 
-  ballInOver++;
+  const wasWideRepeat = repeatBallForWide;
+  repeatBallForWide = false;
+  if (!wasWideRepeat) {
+    ballInOver++;
+  }
   if (ballInOver > 6) {
     currentOver++;
     ballInOver = 1;
     overPlan = planOver(hashSeed(matchSeed, currentOver));
     drsState = createInitialDrsState();
   }
-  if (ballInOver === 1) overBalls = [];
+  if (ballInOver === 1 && !wasWideRepeat) overBalls = [];
   lastDrsOutcome = null;
 
   const swapped = overPlan.switchAtBall !== null && ballInOver >= overPlan.switchAtBall;
@@ -394,11 +412,13 @@ function bowlNextBall(): void {
     : overPlan.initialSide;
 
   sideSwitchNotice =
-    overPlan.switchAtBall === ballInOver
-      ? `Bowler switches to ${bowlingSide} the wicket!`
-      : '';
+    wasWideRepeat
+      ? 'Wide — extra ball to be bowled!'
+      : overPlan.switchAtBall === ballInOver
+        ? `Bowler switches to ${bowlingSide} the wicket!`
+        : '';
 
-  const seed = hashSeed(matchSeed, currentOver, ballInOver);
+  const seed = hashSeed(matchSeed, currentOver, ballInOver, ballsJudged);
   const generated = generateDelivery({
     seed,
     bowler: overPlan.bowler,
@@ -409,6 +429,7 @@ function bowlNextBall(): void {
     format: matchSettings.format,
     difficulty: matchSettings.difficulty,
     forcedTarget: targetForBall(overPlan, ballInOver, matchSettings.difficulty),
+    callMode: matchSettings.callMode ?? 'lbw_only',
   });
   currentParams = generated.params;
   currentStats = computeDeliveryStats(generated.params, generated.simulation);
@@ -502,24 +523,45 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
 
   const res = scoreDecision(decision, elapsed, currentVerdict.truth, drs);
   ballsJudged++;
-  if (res.correct) correctCount++;
-  totalPoints += res.points;
+  if (currentVerdict.truth === 'WIDE') {
+    repeatBallForWide = true;
+  } else {
+    repeatBallForWide = false;
+    legalBallsJudged++;
+  }
+  let earnedPoints = res.points;
+  if (res.correct) {
+    correctCount++;
+    if (matchSettings.streakMode) {
+      currentStreak++;
+      earnedPoints = scoreStreakBall(res.points, currentStreak);
+    }
+  } else if (matchSettings.streakMode) {
+    const prevBest = Number(localStorage.getItem('howzat_guest_best_streak') || '0');
+    if (currentStreak > prevBest) {
+      localStorage.setItem('howzat_guest_best_streak', String(currentStreak));
+    }
+  }
+  totalPoints += earnedPoints;
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
   const totalBalls = matchSettings.overs * 6;
-  const matchCompleted = ballsJudged >= totalBalls;
+  const matchCompleted = matchSettings.streakMode ? !res.correct : legalBallsJudged >= totalBalls;
   if (mpActive && mpClient) {
     mpClient.sendDecision(mpBallIndex, decision, elapsed);
   } else {
-    void persistAfterBall(res.correct, res.points, elapsed, drs.overturned, matchCompleted);
+    void persistAfterBall(res.correct, earnedPoints, elapsed, drs.overturned, matchCompleted);
+  }
+  if (matchSettings.streakMode && matchCompleted && currentStreak === 0) {
+    void loadStreakLeaderboard(streakPeriod);
   }
 
   const statusLabel = res.timedOut
     ? 'TIME OUT (0 pts)'
     : drs.overturned
-      ? `OVERTURNED BY DRS (${res.points} pts)`
+      ? `OVERTURNED BY DRS (${earnedPoints} pts)`
       : res.correct
-        ? `CORRECT (+${res.points} pts${res.reviewAdjust > 0 ? `, incl. +${res.reviewAdjust} review stood` : ''})`
+        ? `CORRECT (+${earnedPoints} pts${res.reviewAdjust > 0 ? `, incl. +${res.reviewAdjust} review stood` : ''})`
         : 'WRONG (0 pts)';
 
   const zoneClass = (z: string) =>
@@ -611,10 +653,24 @@ const OVER_COLORS = ['#f8fafc', '#facc15', '#38bdf8', '#f472b6', '#4ade80', '#fb
 
 /** Bowler for the over about to start (null mid-over). */
 function upcomingOver(): { over: number; plan: OverPlan } | null {
-  if (ballsJudged >= matchSettings.overs * 6) return null;
+  if (!matchSettings.streakMode && legalBallsJudged >= matchSettings.overs * 6) return null;
   if (ballInOver === 0) return { over: currentOver, plan: overPlan };
-  if (ballInOver >= 6) return { over: currentOver + 1, plan: planOver(hashSeed(matchSeed, currentOver + 1)) };
+  if (ballInOver >= 6 && !repeatBallForWide) return { over: currentOver + 1, plan: planOver(hashSeed(matchSeed, currentOver + 1)) };
   return null;
+}
+
+async function loadStreakLeaderboard(period: 'daily' | 'weekly' | 'monthly'): Promise<void> {
+  streakPeriod = period;
+  streakLoading = true;
+  renderHud();
+  try {
+    const res = await ApiClient.getStreakLeaderboard(period);
+    streakEntries = res.entries;
+  } catch {
+    streakEntries = [];
+  }
+  streakLoading = false;
+  renderHud();
 }
 
 function overIntroHtml(): string {
@@ -638,7 +694,7 @@ function renderHud(caption = ''): void {
   scene.updateScoreboard(overBallText(), totalPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
   const accuracy = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
   const totalBalls = matchSettings.overs * 6;
-  const ballsRemaining = Math.max(0, totalBalls - ballsJudged);
+  const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
   const isPortrait = window.innerHeight > window.innerWidth;
   const bowlerText = currentParams
     ? `${currentParams.bowler.name}, ${bowlerTypeLabel(currentParams.bowler)}, ${currentParams.bowlingSide} the wicket`
@@ -695,14 +751,58 @@ function renderHud(caption = ''): void {
           ? `<div style="color:#15803d;font-weight:800;margin-top:6px;">Assignment Passed! (Required ${req}%)</div>`
           : `<div style="color:#b91c1c;font-weight:800;margin-top:6px;">Assignment Failed (Required ${req}%)</div>`
         : '';
-      centerHtml = `
-        <div class="result-card">
-          <div style="font-size:22px;font-weight:900;margin-bottom:6px;">Match Complete!</div>
-          <div>Total Points: <strong>${totalPoints}</strong></div>
-          <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
-          ${passMsg}
-        </div>
-      `;
+      if (matchSettings.streakMode) {
+        const defaultName =
+          menu.getUser()?.email.split('@')[0] ||
+          localStorage.getItem('howzat_player_name') ||
+          'Umpire';
+        const formHtml =
+          currentStreak > 0 && !streakSubmitted
+            ? `<div style="margin-top:10px;display:flex;gap:6px;justify-content:center;align-items:center;flex-wrap:wrap;">
+                <input id="streak-name-input" value="${defaultName}" maxlength="24" placeholder="Your name" style="padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;width:150px;" />
+                <button id="btn-submit-streak" class="btn btn-primary" style="padding:6px 12px;font-size:13px;">Save to Top 10</button>
+              </div>`
+            : '';
+        const tabsHtml = `
+          <div style="display:flex;gap:6px;justify-content:center;margin-top:10px;">
+            <button class="btn" data-sp="daily" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'daily' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'daily' ? '#fff' : '#0f172a'};">Daily</button>
+            <button class="btn" data-sp="weekly" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'weekly' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'weekly' ? '#fff' : '#0f172a'};">Weekly</button>
+            <button class="btn" data-sp="monthly" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'monthly' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'monthly' ? '#fff' : '#0f172a'};">Monthly</button>
+          </div>`;
+        const lbHtml = streakLoading
+          ? `<div style="font-size:12px;opacity:0.7;margin-top:6px;">Loading Top 10...</div>`
+          : streakEntries.length > 0
+            ? `<div style="margin-top:6px;text-align:left;max-height:160px;overflow:auto;font-size:12px;">
+                ${streakEntries
+                  .map(
+                    (e, i) =>
+                      `<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid rgba(15,23,42,0.08);">
+                        <span>#${i + 1} <strong>${e.name}</strong>${e.isGuest ? ' (G)' : ''}</span>
+                        <span>🔥 ${e.streak} · ${e.points} pts</span>
+                      </div>`
+                  )
+                  .join('')}
+              </div>`
+            : `<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakPeriod} streaks yet.</div>`;
+        centerHtml = `
+          <div class="result-card" style="min-width:290px;">
+            <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
+            <div>Best Streak: <strong>🔥 ${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
+            ${formHtml}
+            ${tabsHtml}
+            ${lbHtml}
+          </div>
+        `;
+      } else {
+        centerHtml = `
+          <div class="result-card">
+            <div style="font-size:22px;font-weight:900;margin-bottom:6px;">Match Complete!</div>
+            <div>Total Points: <strong>${totalPoints}</strong></div>
+            <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
+            ${passMsg}
+          </div>
+        `;
+      }
     }
   }
 
@@ -725,7 +825,19 @@ function renderHud(caption = ''): void {
         ? `<div style="display:flex;gap:10px;margin:0 auto;"><button id="btn-rematch" class="btn btn-primary">Rematch</button><button id="btn-back-menu" class="btn btn-primary" style="background:#475569;">Menu</button></div>`
         : `<div class="bottom-actions">${viewOverBtn}<button id="btn-back-menu" class="btn btn-primary">Main Menu</button></div>`;
   } else if (uiState === 'deciding') {
-    bottomHtml = `
+    const isWideCheck = Boolean(currentVerdict?.missesBody);
+    bottomHtml = isWideCheck
+      ? `
+      <div class="decision-row">
+        <button id="btn-wide" class="btn btn-decide btn-wide" aria-label="Wide (W)">
+          <span class="btn-ico">↔️</span><span class="btn-lbl">WIDE</span><kbd>W</kbd>
+        </button>
+        <button id="btn-fair" class="btn btn-decide btn-not-out" aria-label="Fair (F)">
+          <span class="btn-ico">✅</span><span class="btn-lbl">FAIR</span><kbd>F</kbd>
+        </button>
+      </div>
+    `
+      : `
       <div class="decision-row">
         <button id="btn-out" class="btn btn-decide btn-out" aria-label="Out (Y)">
           <span class="btn-ico">☝️</span><span class="btn-lbl">OUT</span><kbd>Y</kbd>
@@ -766,7 +878,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill">
-        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}${speedText}</div>
+        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>🔥 Streak:</strong> ${currentStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bat ${drsState.battingReviews}/1 · Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
@@ -805,6 +917,31 @@ function renderHud(caption = ''): void {
   document.getElementById('btn-home')?.addEventListener('click', goHome);
   document.getElementById('btn-out')?.addEventListener('click', () => submitDecision('OUT'));
   document.getElementById('btn-not-out')?.addEventListener('click', () => submitDecision('NOT_OUT'));
+  document.getElementById('btn-wide')?.addEventListener('click', () => submitDecision('WIDE'));
+  document.getElementById('btn-fair')?.addEventListener('click', () => submitDecision('FAIR'));
+  document.getElementById('btn-submit-streak')?.addEventListener('click', async () => {
+    const inp = document.getElementById('streak-name-input') as HTMLInputElement | null;
+    const name = (inp?.value ?? '').trim() || 'Umpire';
+    localStorage.setItem('howzat_player_name', name);
+    streakSubmitted = true;
+    try {
+      await ApiClient.submitStreak({
+        name,
+        streak: currentStreak,
+        points: totalPoints,
+        callMode: matchSettings.callMode ?? 'lbw_only',
+        isGuest: !menu.getUser(),
+      });
+    } catch {
+      // ignore offline
+    }
+    void loadStreakLeaderboard(streakPeriod);
+  });
+  document.querySelectorAll('[data-sp]').forEach((el) => {
+    el.addEventListener('click', () => {
+      void loadStreakLeaderboard(el.getAttribute('data-sp') as 'daily' | 'weekly' | 'monthly');
+    });
+  });
   document.querySelectorAll('[data-cam]').forEach((el) => {
     el.addEventListener('click', () => {
       const v = el.getAttribute('data-cam') as CameraView;
@@ -835,8 +972,13 @@ if (import.meta.env.DEV) {
 window.addEventListener('keydown', (e) => {
   if (uiState !== 'deciding') return;
   const k = e.key.toLowerCase();
-  if (k === 'y') submitDecision('OUT');
-  else if (k === 'n') submitDecision('NOT_OUT');
+  if (currentVerdict?.missesBody) {
+    if (k === 'w') submitDecision('WIDE');
+    else if (k === 'f' || k === 'n') submitDecision('FAIR');
+  } else {
+    if (k === 'y') submitDecision('OUT');
+    else if (k === 'n') submitDecision('NOT_OUT');
+  }
 });
 
 renderHud();

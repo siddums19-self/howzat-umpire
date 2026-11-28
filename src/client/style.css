@@ -157,7 +157,8 @@ body,
   display: flex;
   width: 100%;
   justify-content: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .btn {
@@ -239,6 +240,10 @@ body,
   background: linear-gradient(135deg, #34d399 0%, #10b981 45%, #047857 100%);
 }
 .btn-not-out:hover { box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 0 0 3px rgba(16,185,129,.35), 0 10px 26px rgba(5,150,105,.45); }
+.btn-wide {
+  background: linear-gradient(135deg, #38bdf8 0%, #0284c7 50%, #075985 100%);
+}
+.btn-wide:hover { box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 0 0 3px rgba(56,189,248,.35), 0 10px 26px rgba(2,132,199,.45); }
 
 .delivery-stats {
   margin-top: 3px;
@@ -280,7 +285,8 @@ body,
 
 @media (orientation: portrait) {
   .btn-out,
-  .btn-not-out {
+  .btn-not-out,
+  .btn-wide {
     flex: 1;
     min-width: 0;
     max-width: 180px;

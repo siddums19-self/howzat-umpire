@@ -44,8 +44,14 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
   const { seed, decision, verdict, drsState } = input;
   const nextDrsState: DrsState = { ...drsState };
 
-  // No timeout review
-  if (decision === null) {
+  // No timeout review, and no LBW DRS on Wide / Fair non-pad deliveries
+  if (
+    decision === null ||
+    decision === 'WIDE' ||
+    decision === 'FAIR' ||
+    verdict.truth === 'WIDE' ||
+    verdict.truth === 'FAIR'
+  ) {
     return {
       reviewed: false,
       reviewingTeam: null,

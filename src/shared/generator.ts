@@ -1,4 +1,12 @@
-import { BALL_DIAMETER, BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH, STUMP_HEIGHT } from './constants';
+import {
+  BALL_DIAMETER,
+  BALL_RADIUS,
+  HALF_STUMP_WIDTH,
+  PITCH_LENGTH,
+  STUMP_HEIGHT,
+  WIDE_LEG_OFFSET,
+  WIDE_OFF_OFFSET,
+} from './constants';
 import { intoBatsmanSign, LENGTH_LABEL, LengthKey, lengthRange, pickLength, pickVariation } from './bowling';
 import { evaluateLBW } from './lbw';
 import { simulateDelivery } from './physics';
@@ -7,6 +15,7 @@ import {
   BatsmanHand,
   BowlerProfile,
   BowlingSide,
+  CallMode,
   Conditions,
   DeliveryParams,
   Difficulty,
@@ -189,6 +198,7 @@ export function generateDelivery(options: {
   format: MatchFormat;
   difficulty: Difficulty;
   forcedTarget?: LbwTruth;
+  callMode?: CallMode;
 }): GeneratedDelivery {
   const {
     seed,
@@ -200,14 +210,29 @@ export function generateDelivery(options: {
     format,
     difficulty,
     forcedTarget,
+    callMode = 'lbw_only',
   } = options;
 
   const rng = mulberry32(seed);
   const legSign = batsmanHand === 'right' ? 1 : -1;
 
+  let missesBody = false;
+  let isWide = false;
+  if (callMode === 'lbw_wides') {
+    const extraRng = mulberry32(hashSeed(seed, 777));
+    const r = extraRng();
+    if (r < 0.13) {
+      missesBody = true;
+      isWide = true;
+    } else if (r < 0.22) {
+      missesBody = true;
+      isWide = false;
+    }
+  }
+
   // 1. Pick target outcome (~50% OUT, ~50% NOT OUT; 17% Umpire's Call in Realistic)
   let targetTruth: LbwTruth;
-  if (forcedTarget) {
+  if (forcedTarget && forcedTarget !== 'WIDE' && forcedTarget !== 'FAIR') {
     targetTruth = forcedTarget;
   } else if (difficulty === 'realistic' && randBool(rng, 0.17)) {
     targetTruth = 'UMPIRES_CALL';
@@ -227,6 +252,8 @@ export function generateDelivery(options: {
     targetTruth,
     legSign,
     attempt: 0,
+    missesBody,
+    isWide,
   });
 }
 
@@ -242,6 +269,8 @@ function solveForTarget(ctx: {
   targetTruth: LbwTruth;
   legSign: number;
   attempt: number;
+  missesBody: boolean;
+  isWide: boolean;
 }): GeneratedDelivery {
   const {
     seed,
@@ -255,6 +284,8 @@ function solveForTarget(ctx: {
     targetTruth,
     legSign,
     attempt,
+    missesBody,
+    isWide,
   } = ctx;
 
   const rng = mulberry32(hashSeed(seed, attempt + 1));
@@ -367,13 +398,23 @@ function solveForTarget(ctx: {
 
   // Target stumps plane (z=0) and bounceZ
   let targetStumpsX = 0;
+  let wideLineX: number | undefined;
   // Length: pitching distance from the stumps for the chosen bucket, kept in front of the pad
   const [lenLo, lenHi] = lengthRange(lengthKey, bowler.isSpinner);
   let targetBounceZ = randRange(rng, lenLo, lenHi);
   if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
   if (realistic && attempt < 4 && lengthKey !== 'yorker' && randBool(rng, 0.05)) targetBounceZ = 0.3; // full toss
 
-  if (targetTruth === 'OUT') {
+  if (missesBody) {
+    const offSide = randBool(rng, 0.65);
+    const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
+    wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
+    const offset = isWide
+      ? baseLine + randRange(rng, 0.10, 0.34)
+      : baseLine - randRange(rng, 0.09, 0.24);
+    targetStumpsX = offSide ? -legSign * offset : legSign * offset;
+    shot = 'no_shot';
+  } else if (targetTruth === 'OUT') {
     const maxStumpX = difficulty === 'easy' ? HALF_STUMP_WIDTH * 0.55 : HALF_STUMP_WIDTH * 0.92;
     targetStumpsX = randRange(rng, -maxStumpX, maxStumpX);
   } else if (targetTruth === 'UMPIRES_CALL') {
@@ -402,8 +443,8 @@ function solveForTarget(ctx: {
     }
   }
 
-  const batFirst = targetTruth === 'NOT_OUT' && notOutReason === 'bat_first';
-  const batAfterPad = !batFirst && randBool(rng, 0.08);
+  const batFirst = !missesBody && targetTruth === 'NOT_OUT' && notOutReason === 'bat_first';
+  const batAfterPad = !missesBody && !batFirst && randBool(rng, 0.08);
   const hasEdge = batFirst || batAfterPad;
   const edgeDeflection = hasEdge
     ? {
@@ -449,8 +490,11 @@ function solveForTarget(ctx: {
     batAfterPad,
     hasEdge,
     edgeDeflection,
-    appealIntensity: rng(),
+    appealIntensity: missesBody ? rng() * 0.2 : rng(),
     variation: variation.name,
+    missesBody,
+    isWide,
+    wideLineX,
   };
 
   let sim = simulateDelivery(params);
@@ -516,11 +560,35 @@ function solveForTarget(ctx: {
     }
   }
 
-  const verdict = evaluateLBW(sim, params);
+  let verdict = evaluateLBW(sim, params);
 
-  // If the achieved verdict doesn't match targetTruth (or Easy got UMPIRES_CALL), retry cleanly
-  if (verdict.truth !== targetTruth && attempt < 12) {
-    return solveForTarget({ ...ctx, attempt: attempt + 1 });
+  if (missesBody) {
+    verdict = {
+      truth: isWide ? 'WIDE' : 'FAIR',
+      pitching: 'outside_off',
+      impact: 'outside_off',
+      wickets: 'missing',
+      batFirst: false,
+      batAfterPad: false,
+      shotOffered: false,
+      reason: isWide
+        ? 'WIDE — ball passed outside the wide guideline'
+        : 'FAIR DELIVERY — ball passed inside the wide guideline',
+      minMargin: 0.15,
+      missesBody: true,
+      isWide,
+      wideLineX,
+    };
+  } else {
+    // If the achieved verdict doesn't match targetTruth (or Easy got UMPIRES_CALL), retry cleanly
+    if (verdict.truth !== targetTruth && attempt < 12) {
+      return solveForTarget({ ...ctx, attempt: attempt + 1 });
+    }
+    verdict = {
+      ...verdict,
+      missesBody: false,
+      isWide: false,
+    };
   }
 
   // Label the length actually bowled (after solving)

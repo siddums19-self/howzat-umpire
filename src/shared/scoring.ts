@@ -42,7 +42,10 @@ export function scoreDecision(
     return { points: -REVIEW_OVERTURNED_PENALTY, correct: false, timedOut: false, reviewAdjust: -REVIEW_OVERTURNED_PENALTY };
   }
 
-  const isCorrect = truth === 'UMPIRES_CALL' ? true : decision === truth;
+  const isCorrect =
+    truth === 'UMPIRES_CALL'
+      ? decision === 'OUT' || decision === 'NOT_OUT'
+      : decision === truth;
   if (!isCorrect) {
     return { points: 0, correct: false, timedOut: false, reviewAdjust: 0 };
   }
@@ -50,4 +53,13 @@ export function scoreDecision(
   const base = decisionTimeSec <= FAST_DECISION_THRESHOLD ? 5 : 3;
   const reviewAdjust = review?.reviewed ? REVIEW_STANDS_BONUS : 0;
   return { points: base + reviewAdjust, correct: true, timedOut: false, reviewAdjust };
+}
+
+/**
+ * Computes streak-mode points with a streak multiplier (1x up to 3x).
+ */
+export function scoreStreakBall(basePoints: number, currentStreak: number): number {
+  if (basePoints <= 0) return 0;
+  const mult = Math.min(3, 1 + Math.floor(Math.max(0, currentStreak - 1) / 3) * 0.5);
+  return Math.round(basePoints * mult);
 }

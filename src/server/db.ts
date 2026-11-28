@@ -46,6 +46,16 @@ export function createEmptyStats(): UserStatsRecord {
   };
 }
 
+export interface StreakEntry {
+  id: string;
+  name: string;
+  streak: number;
+  points: number;
+  callMode: string;
+  isGuest: boolean;
+  createdAt: string;
+}
+
 export interface DbAdapter {
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserById(id: string): Promise<UserRecord | null>;
@@ -55,6 +65,8 @@ export interface DbAdapter {
   getStats(userId: string): Promise<UserStatsRecord>;
   saveStats(userId: string, stats: UserStatsRecord): Promise<void>;
   saveMatchRecord(matchId: string, data: Record<string, unknown>): Promise<void>;
+  saveStreakEntry(entry: StreakEntry): Promise<void>;
+  getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]>;
 }
 
 class InMemoryDb implements DbAdapter {
@@ -62,6 +74,7 @@ class InMemoryDb implements DbAdapter {
   private careers = new Map<string, CareerSaveState>();
   private stats = new Map<string, UserStatsRecord>();
   private matches = new Map<string, Record<string, unknown>>();
+  private streaks: StreakEntry[] = [];
 
   async getUserByEmail(email: string): Promise<UserRecord | null> {
     const lower = email.toLowerCase();
@@ -97,6 +110,17 @@ class InMemoryDb implements DbAdapter {
 
   async saveMatchRecord(matchId: string, data: Record<string, unknown>): Promise<void> {
     this.matches.set(matchId, data);
+  }
+
+  async saveStreakEntry(entry: StreakEntry): Promise<void> {
+    this.streaks.push(entry);
+  }
+
+  async getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]> {
+    return this.streaks
+      .filter((e) => e.createdAt >= sinceIso)
+      .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
+      .slice(0, limit);
   }
 }
 
@@ -149,6 +173,21 @@ class FirestoreDb implements DbAdapter {
 
   async saveMatchRecord(matchId: string, data: Record<string, unknown>): Promise<void> {
     await this.fs.collection('matches').doc(matchId).set(data);
+  }
+
+  async saveStreakEntry(entry: StreakEntry): Promise<void> {
+    await this.fs.collection('streaks').doc(entry.id).set(entry);
+  }
+
+  async getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]> {
+    const snap = await this.fs
+      .collection('streaks')
+      .where('createdAt', '>=', sinceIso)
+      .get();
+    return snap.docs
+      .map((d) => d.data() as StreakEntry)
+      .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
+      .slice(0, limit);
   }
 }
 

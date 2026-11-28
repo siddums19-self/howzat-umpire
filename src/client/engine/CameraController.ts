@@ -20,6 +20,7 @@ export interface CameraRigSource {
 export class CameraController {
   private camera: THREE.PerspectiveCamera;
   private view: CameraView = 'fpv';
+  private replayMode: 'lbw' | 'wide' = 'lbw';
   private src: CameraRigSource;
   private readonly eye = new THREE.Vector3();
   private readonly target = new THREE.Vector3();
@@ -36,6 +37,10 @@ export class CameraController {
   public setView(view: CameraView): void {
     this.view = view;
     this.hasSmooth = false;
+  }
+
+  public setReplayMode(mode: 'lbw' | 'wide'): void {
+    this.replayMode = mode;
   }
 
   public getView(): CameraView {
@@ -57,10 +62,16 @@ export class CameraController {
 
   public update(nowMs: number, isReplay: boolean, replayProgress: number, dt: number): void {
     if (isReplay) {
+      const e = replayProgress * replayProgress * (3 - 2 * replayProgress);
+      if (this.replayMode === 'wide') {
+        this.setFov(46 - e * 12);
+        this.camera.position.set(0, UMPIRE_EYE_HEIGHT + e * 0.55, UMPIRE_Z - e * 10.5);
+        this.camera.lookAt(0, 0.35 + e * 0.3, 0.2);
+        return;
+      }
       // Umpire FPV at release, then a smooth zoom down the pitch for a close look
       // ...a straight, square-on view down the middle of the pitch (no sideways
       // offset), rising slightly so it looks over the ball's path at the stumps.
-      const e = replayProgress * replayProgress * (3 - 2 * replayProgress);
       this.setFov(44 - e * 14);
       this.camera.position.set(0, UMPIRE_EYE_HEIGHT + e * 0.75, UMPIRE_Z - e * 11.5);
       this.camera.lookAt(0, 0.55 + e * 0.75, 0.3 * e);

@@ -366,10 +366,14 @@ export class PlayerManager {
     const dx = sim.impactPos.x - px;
     const dz = sim.impactPos.z - (BALL_RADIUS + 0.07) - pz;
     // world delta -> root-local -> authoring space
-    this.strideOffset.set(dx, 0, dz).applyAxisAngle(UP, -bat.root.rotation.y);
-    if (bat.mirrored) this.strideOffset.x = -this.strideOffset.x;
-    this.strideOffset.x = THREE.MathUtils.clamp(this.strideOffset.x, -0.6, 0.6);
-    this.strideOffset.z = THREE.MathUtils.clamp(this.strideOffset.z, -0.55, 0.55);
+    if (params.missesBody) {
+      this.strideOffset.set(0, 0, 0);
+    } else {
+      this.strideOffset.set(dx, 0, dz).applyAxisAngle(UP, -bat.root.rotation.y);
+      if (bat.mirrored) this.strideOffset.x = -this.strideOffset.x;
+      this.strideOffset.x = THREE.MathUtils.clamp(this.strideOffset.x, -0.6, 0.6);
+      this.strideOffset.z = THREE.MathUtils.clamp(this.strideOffset.z, -0.55, 0.55);
+    }
     // Faint edges: bring the inside edge of the bat close to the line of the ball
     this.batEdgeShift = params.batFirst ? -0.15 : params.batAfterPad ? -0.1 : 0;
 
@@ -449,8 +453,8 @@ export class PlayerManager {
 
     // run in well wide of the umpire (clear of his eye-line), angling onto the
     // crease only once past him, for the bound
-    if (tr < -0.35) {
-      const wide = 1.1 * (1 - smoothstep((tr + 0.78) / 0.43));
+    if (tr < -0.22) {
+      const wide = 1.55 * (1 - smoothstep((tr + 0.65) / 0.43));
       const local = -this.bowlerSide * wide * (this.bowler.mirrored ? -1 : 1);
       out[C.hipsPos] += local;
       out[C.footL] += local;
@@ -459,7 +463,7 @@ export class PlayerManager {
 
     // veer off the pitch after release
     if (tr > 0) {
-      const v = this.veer * 0.85 * smoothstep(tr / (act.endT * 1.1));
+      const v = this.veer * 1.25 * smoothstep(tr / (act.endT * 0.9));
       out[C.hipsPos] += v;
       out[C.footL] += v;
       out[C.footR] += v;

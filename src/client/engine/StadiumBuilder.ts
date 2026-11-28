@@ -7,6 +7,7 @@ import {
   POPPING_CREASE_DIST,
   STUMP_HEIGHT,
   STUMP_RADIUS,
+  WIDE_OFF_OFFSET,
 } from '@shared/constants';
 import { Conditions, MatchFormat, PitchType, Vec3 } from '@shared/types';
 
@@ -249,6 +250,9 @@ function createPitchTexture(pitch: PitchType): THREE.CanvasTexture {
     vLine(-CREASE_HALF_WIDTH, end + dir * POPPING_CREASE_DIST, end - dir * 1.22);
     vLine(CREASE_HALF_WIDTH, end + dir * POPPING_CREASE_DIST, end - dir * 1.22);
   }
+  // Striker's end wide guidelines
+  vLine(-WIDE_OFF_OFFSET, POPPING_CREASE_DIST, -1.22);
+  vLine(WIDE_OFF_OFFSET, POPPING_CREASE_DIST, -1.22);
   return canvasTex(c);
 }
 
@@ -303,14 +307,14 @@ function createSkyTexture(cond: Conditions): THREE.CanvasTexture {
 }
 
 const BRANDS = [
-  { name: 'KESTREL BATS', bg: '#0f3d7a', fg: '#ffffff', accent: '#ffcc33' },
-  { name: 'SUNPEAK COLA', bg: '#c8102e', fg: '#fff6e0', accent: '#ffd166' },
-  { name: 'ORBITEL', bg: '#101820', fg: '#5eead4', accent: '#5eead4' },
-  { name: 'MAPLEFIELD BANK', bg: '#0b6e4f', fg: '#ffffff', accent: '#a7f3d0' },
-  { name: 'NOVA TYRES', bg: '#f2a900', fg: '#1a1a1a', accent: '#1a1a1a' },
-  { name: 'BLUEFIN AIR', bg: '#1b4f9c', fg: '#e0f2fe', accent: '#7dd3fc' },
   { name: 'HOWZAT ARENA', bg: '#1d1d2b', fg: '#fbbf24', accent: '#f472b6' },
-  { name: 'TERRA CHAI', bg: '#7c2d12', fg: '#fde68a', accent: '#fde68a' },
+  { name: 'ORBITAL', bg: '#101820', fg: '#5eead4', accent: '#5eead4' },
+  { name: 'SCANT', bg: '#0f3d7a', fg: '#ffffff', accent: '#ffcc33' },
+  { name: 'HOWZAT ARENA', bg: '#7c2d12', fg: '#fde68a', accent: '#fde68a' },
+  { name: 'ORBITAL', bg: '#0b6e4f', fg: '#ffffff', accent: '#a7f3d0' },
+  { name: 'SCANT', bg: '#c8102e', fg: '#fff6e0', accent: '#ffd166' },
+  { name: 'HOWZAT ARENA', bg: '#1b4f9c', fg: '#e0f2fe', accent: '#7dd3fc' },
+  { name: 'ORBITAL', bg: '#1d1d2b', fg: '#5eead4', accent: '#fbbf24' },
 ];
 
 function createAdAtlas(): THREE.CanvasTexture {
