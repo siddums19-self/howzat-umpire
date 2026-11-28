@@ -42,7 +42,7 @@ describe('DRS Engine (Section 11 & 17)', () => {
     }
   });
 
-  it('batsman reviews OUT ~35% and fielding reviews NOT_OUT ~40%', () => {
+  it('only bowler reviews NOT_OUT ~40% (no batsman reviews on OUT)', () => {
     let batReviews = 0;
     let fieldReviews = 0;
     const trials = 1000;
@@ -65,20 +65,18 @@ describe('DRS Engine (Section 11 & 17)', () => {
       if (r2.reviewed) fieldReviews++;
     }
 
-    expect(batReviews / trials).toBeGreaterThan(0.28);
-    expect(batReviews / trials).toBeLessThan(0.42);
+    expect(batReviews).toBe(0);
     expect(fieldReviews / trials).toBeGreaterThan(0.33);
     expect(fieldReviews / trials).toBeLessThan(0.47);
   });
 
-  it('retains review on successful overturn, loses on unsuccessful or UMPIRES_CALL', () => {
-    // Find a seed that triggers batting review
+  it('retains bowler review on successful overturn, loses on unsuccessful or UMPIRES_CALL', () => {
     let triggerSeed = 1;
     for (let s = 1; s < 100; s++) {
       const test = resolveDRS({
         seed: s,
-        decision: 'OUT',
-        verdict: makeVerdict({ truth: 'NOT_OUT' }),
+        decision: 'NOT_OUT',
+        verdict: makeVerdict({ truth: 'OUT' }),
         drsState: createInitialDrsState(),
       });
       if (test.reviewed) {
@@ -90,30 +88,30 @@ describe('DRS Engine (Section 11 & 17)', () => {
     // Successful overturn -> retains review (1 -> 1) and the umpire loses 2 points
     const success = resolveDRS({
       seed: triggerSeed,
-      decision: 'OUT',
-      verdict: makeVerdict({ truth: 'NOT_OUT' }),
+      decision: 'NOT_OUT',
+      verdict: makeVerdict({ truth: 'OUT' }),
       drsState: createInitialDrsState(),
     });
     expect(success.overturned).toBe(true);
-    expect(success.nextDrsState.battingReviews).toBe(1);
-    expect(scoreDecision('OUT', 1.2, 'NOT_OUT', success).points).toBe(-2);
+    expect(success.nextDrsState.fieldingReviews).toBe(1);
+    expect(scoreDecision('NOT_OUT', 1.2, 'OUT', success).points).toBe(-2);
 
     // Umpire's call -> loses review (1 -> 0), decision stands
     const uc = resolveDRS({
       seed: triggerSeed,
-      decision: 'OUT',
+      decision: 'NOT_OUT',
       verdict: makeVerdict({ truth: 'UMPIRES_CALL' }),
       drsState: createInitialDrsState(),
     });
     expect(uc.overturned).toBe(false);
     expect(uc.banner).toBe("Umpire's call");
-    expect(uc.nextDrsState.battingReviews).toBe(0);
+    expect(uc.nextDrsState.fieldingReviews).toBe(0);
 
     // Cannot review again in same over when reviews == 0
     const noMore = resolveDRS({
       seed: triggerSeed,
-      decision: 'OUT',
-      verdict: makeVerdict({ truth: 'NOT_OUT' }),
+      decision: 'NOT_OUT',
+      verdict: makeVerdict({ truth: 'OUT' }),
       drsState: uc.nextDrsState,
     });
     expect(noMore.reviewed).toBe(false);

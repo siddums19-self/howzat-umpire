@@ -870,8 +870,7 @@ function renderHud(caption = ''): void {
       </div>
     `;
   } else if (uiState === 'drs_intro' && lastDrsOutcome) {
-    const who = lastDrsOutcome.reviewingTeam === 'batting' ? 'Batsman reviews' : 'Bowler reviews';
-    centerHtml = `<div class="caption-banner">📺 ${who} (T)</div>`;
+    centerHtml = `<div class="caption-banner">📺 Bowler reviews</div>`;
   } else if (uiState === 'replay') {
     centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
   } else if (uiState === 'result') {
@@ -1057,7 +1056,7 @@ function renderHud(caption = ''): void {
     <div class="hud-top">
       <div class="hud-pill">
         <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>🔥 Streak:</strong> ${currentStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Over:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
-        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bat ${drsState.battingReviews}/1 · Bowl ${drsState.fieldingReviews}/1</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
       <div style="display:flex;gap:8px;align-items:flex-start;">

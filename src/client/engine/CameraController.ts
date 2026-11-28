@@ -52,8 +52,8 @@ export class CameraController {
   }
 
   private setFov(landscapeFov: number): void {
-    // Portrait: widen so the pitch stays framed
-    const fov = this.portrait ? Math.min(80, landscapeFov * 1.42) : landscapeFov;
+    // Portrait: widen slightly so the pitch stays framed without shrinking the batsman
+    const fov = this.portrait ? Math.min(80, landscapeFov * 1.4) : landscapeFov;
     if (Math.abs(this.camera.fov - fov) > 0.01) {
       this.camera.fov = fov;
       this.camera.updateProjectionMatrix();

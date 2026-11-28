@@ -552,41 +552,12 @@ function resolveDRS(input) {
       nextDrsState
     };
   }
-  const rng = mulberry32(hashSeed(seed, decision === "OUT" ? 101 : 202));
-  if (decision === "OUT") {
-    if (drsState.battingReviews <= 0 || rng() >= 0.35) {
-      return {
-        reviewed: false,
-        reviewingTeam: null,
-        banner: null,
-        overturned: false,
-        nextDrsState
-      };
-    }
-    if (verdict.truth === "UMPIRES_CALL") {
-      nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
-      return {
-        reviewed: true,
-        reviewingTeam: "batting",
-        banner: "Umpire's call",
-        overturned: false,
-        nextDrsState
-      };
-    }
-    if (verdict.truth === "NOT_OUT") {
-      return {
-        reviewed: true,
-        reviewingTeam: "batting",
-        banner: "Decision overturned",
-        overturned: true,
-        nextDrsState
-      };
-    }
-    nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
+  const rng = mulberry32(hashSeed(seed, 202));
+  if (decision !== "NOT_OUT") {
     return {
-      reviewed: true,
-      reviewingTeam: "batting",
-      banner: "Decision stands",
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
       overturned: false,
       nextDrsState
     };

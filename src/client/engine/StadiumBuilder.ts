@@ -750,10 +750,16 @@ export class StadiumBuilder {
     this.scene.add(outfield);
 
     // Pitch strip
-    const pitchMat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
+    const pitchMat = new THREE.MeshStandardMaterial({
+      roughness: 0.92,
+      metalness: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     this.pitchMesh = new THREE.Mesh(new THREE.PlaneGeometry(PITCH_W, PITCH_Z1 - PITCH_Z0), pitchMat);
     this.pitchMesh.rotation.x = -Math.PI / 2;
-    this.pitchMesh.position.set(0, 0.004, (PITCH_Z0 + PITCH_Z1) / 2);
+    this.pitchMesh.position.set(0, 0.008, (PITCH_Z0 + PITCH_Z1) / 2);
     this.pitchMesh.receiveShadow = true;
     this.scene.add(this.pitchMesh);
 
@@ -765,11 +771,19 @@ export class StadiumBuilder {
       for (const sx of [-1, 1]) {
         const g = new THREE.PlaneGeometry(ext, 0.05);
         g.rotateX(-Math.PI / 2);
-        g.translate(sx * (PITCH_W / 2 + ext / 2), 0.006, end + dir * POPPING_CREASE_DIST);
+        g.translate(sx * (PITCH_W / 2 + ext / 2), 0.012, end + dir * POPPING_CREASE_DIST);
         parts.push(g);
       }
     }
-    const lines = new THREE.Mesh(mergeGeometries(parts)!, new THREE.MeshBasicMaterial({ color: 0xf5f5f0 }));
+    const lines = new THREE.Mesh(
+      mergeGeometries(parts)!,
+      new THREE.MeshBasicMaterial({
+        color: 0xf5f5f0,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
     this.scene.add(lines);
 
     // 30-yard circle markers (instanced discs)

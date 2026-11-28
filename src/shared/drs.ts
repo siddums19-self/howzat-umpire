@@ -72,48 +72,14 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
     };
   }
 
-  const rng = mulberry32(hashSeed(seed, decision === 'OUT' ? 101 : 202));
+  const rng = mulberry32(hashSeed(seed, 202));
 
-  if (decision === 'OUT') {
-    if (drsState.battingReviews <= 0 || rng() >= 0.35) {
-      return {
-        reviewed: false,
-        reviewingTeam: null,
-        banner: null,
-        overturned: false,
-        nextDrsState,
-      };
-    }
-
-    // Batsman reviews OUT
-    if (verdict.truth === 'UMPIRES_CALL') {
-      nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
-      return {
-        reviewed: true,
-        reviewingTeam: 'batting',
-        banner: "Umpire's call",
-        overturned: false,
-        nextDrsState,
-      };
-    }
-
-    if (verdict.truth === 'NOT_OUT') {
-      // Successful review: keep review!
-      return {
-        reviewed: true,
-        reviewingTeam: 'batting',
-        banner: 'Decision overturned',
-        overturned: true,
-        nextDrsState,
-      };
-    }
-
-    // Unsuccessful review: lose review
-    nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
+  // Only Bowler (fielding side) reviews are enabled (on NOT_OUT decisions)
+  if (decision !== 'NOT_OUT') {
     return {
-      reviewed: true,
-      reviewingTeam: 'batting',
-      banner: 'Decision stands',
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
       overturned: false,
       nextDrsState,
     };
