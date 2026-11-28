@@ -49,6 +49,7 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
     decision === null ||
     decision === 'WIDE' ||
     decision === 'FAIR' ||
+    verdict.missesBody ||
     verdict.truth === 'WIDE' ||
     verdict.truth === 'FAIR'
   ) {

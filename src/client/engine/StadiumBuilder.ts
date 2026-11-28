@@ -106,7 +106,7 @@ function createPitchTexture(pitch: PitchType): THREE.CanvasTexture {
     green: '#8a9a5c',
     dusty: '#cdb07c',
     bouncy: '#d7c79a',
-    flat: '#d2bc8a',
+    flat: '#bfa373',
   };
   ctx.fillStyle = base[pitch];
   ctx.fillRect(0, 0, W, H);
@@ -135,7 +135,7 @@ function createPitchTexture(pitch: PitchType): THREE.CanvasTexture {
   }
 
   // Grass cover
-  const grassAmt = pitch === 'green' ? 26000 : pitch === 'bouncy' ? 9000 : pitch === 'flat' ? 3500 : 900;
+  const grassAmt = pitch === 'green' ? 26000 : pitch === 'bouncy' ? 8500 : pitch === 'flat' ? 1500 : 900;
   for (let i = 0; i < grassAmt; i++) {
     const x = rnd() * W;
     const y = rnd() * H;
@@ -149,7 +149,7 @@ function createPitchTexture(pitch: PitchType): THREE.CanvasTexture {
   }
 
   // Cracks
-  const cracks = pitch === 'dusty' ? 140 : pitch === 'flat' ? 30 : pitch === 'bouncy' ? 18 : 6;
+  const cracks = pitch === 'dusty' ? 140 : pitch === 'flat' ? 12 : pitch === 'bouncy' ? 10 : 6;
   ctx.lineCap = 'round';
   for (let i = 0; i < cracks; i++) {
     let x = rnd() * W;
@@ -167,11 +167,11 @@ function createPitchTexture(pitch: PitchType): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // Bouncy: polished shine bands
+  // Bouncy: subtle rolled sheen
   if (pitch === 'bouncy') {
     const g = ctx.createLinearGradient(0, 0, W, 0);
     g.addColorStop(0, 'rgba(255,255,255,0)');
-    g.addColorStop(0.5, 'rgba(255,252,240,0.18)');
+    g.addColorStop(0.5, 'rgba(255,252,240,0.16)');
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);

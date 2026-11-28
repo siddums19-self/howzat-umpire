@@ -70,7 +70,7 @@ export class ReplayVisualizer {
       const wideLine = new THREE.Mesh(
         new THREE.PlaneGeometry(0.06, 2.6),
         new THREE.MeshBasicMaterial({
-          color: verdict.isWide ? COLOR_RED : COLOR_GREEN,
+          color: verdict.truth === 'UMPIRES_CALL' ? COLOR_AMBER : verdict.isWide ? COLOR_RED : COLOR_GREEN,
           transparent: true,
           opacity: 0.92,
           depthWrite: false,

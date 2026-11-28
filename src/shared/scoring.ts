@@ -42,10 +42,7 @@ export function scoreDecision(
     return { points: -REVIEW_OVERTURNED_PENALTY, correct: false, timedOut: false, reviewAdjust: -REVIEW_OVERTURNED_PENALTY };
   }
 
-  const isCorrect =
-    truth === 'UMPIRES_CALL'
-      ? decision === 'OUT' || decision === 'NOT_OUT'
-      : decision === truth;
+  const isCorrect = truth === 'UMPIRES_CALL' ? true : decision === truth;
   if (!isCorrect) {
     return { points: 0, correct: false, timedOut: false, reviewAdjust: 0 };
   }

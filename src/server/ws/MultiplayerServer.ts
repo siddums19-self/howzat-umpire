@@ -594,7 +594,13 @@ export class MultiplayerServer {
           const pickCorrect = Math.random() < acc;
           let botDec: UmpireDecision;
           if (d.verdict.truth === 'UMPIRES_CALL') {
-            botDec = Math.random() < 0.5 ? 'OUT' : 'NOT_OUT';
+            botDec = d.verdict.missesBody
+              ? Math.random() < 0.5
+                ? 'WIDE'
+                : 'FAIR'
+              : Math.random() < 0.5
+                ? 'OUT'
+                : 'NOT_OUT';
           } else if (pickCorrect) {
             botDec = d.verdict.truth;
           } else if (d.verdict.truth === 'WIDE') {

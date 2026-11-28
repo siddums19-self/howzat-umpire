@@ -167,6 +167,6 @@ export function lengthRange(key: LengthKey, spinner: boolean): [number, number] 
 export function pickLength(spinner: boolean, rng: () => number, difficulty: Difficulty): LengthKey {
   const r = rng();
   if (difficulty === 'easy') return r < 0.35 ? 'full' : r < 0.85 ? 'good' : 'back_of_length';
-  if (spinner) return r < 0.06 ? 'yorker' : r < 0.36 ? 'full' : r < 0.82 ? 'good' : 'back_of_length';
-  return r < 0.08 ? 'yorker' : r < 0.3 ? 'full' : r < 0.68 ? 'good' : r < 0.9 ? 'back_of_length' : 'short';
+  if (spinner) return r < 0.06 ? 'yorker' : r < 0.31 ? 'full' : r < 0.77 ? 'good' : 'back_of_length';
+  return r < 0.08 ? 'yorker' : r < 0.33 ? 'full' : r < 0.67 ? 'good' : r < 0.9 ? 'back_of_length' : 'short';
 }

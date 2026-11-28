@@ -28,7 +28,7 @@ describe('lbw_wides mode', () => {
           expect(gen.verdict.truth).toBe('WIDE');
         } else {
           sawFair = true;
-          expect(gen.verdict.truth).toBe('FAIR');
+          expect(['FAIR', 'UMPIRES_CALL']).toContain(gen.verdict.truth);
         }
       } else {
         sawLbw = true;

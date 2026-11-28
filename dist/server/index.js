@@ -465,7 +465,7 @@ import { WebSocket, WebSocketServer } from "ws";
 // src/shared/constants.ts
 var PITCH_LENGTH = 20.12;
 var WIDE_OFF_OFFSET = 0.89;
-var WIDE_LEG_OFFSET = 0.48;
+var WIDE_LEG_OFFSET = 0.22;
 var STUMP_HEIGHT = 0.711;
 var STUMP_WIDTH = 0.2286;
 var HALF_STUMP_WIDTH = STUMP_WIDTH / 2;
@@ -534,7 +534,7 @@ function isObviousCase(verdict) {
 function resolveDRS(input) {
   const { seed, decision, verdict, drsState } = input;
   const nextDrsState = { ...drsState };
-  if (decision === null || decision === "WIDE" || decision === "FAIR" || verdict.truth === "WIDE" || verdict.truth === "FAIR") {
+  if (decision === null || decision === "WIDE" || decision === "FAIR" || verdict.missesBody || verdict.truth === "WIDE" || verdict.truth === "FAIR") {
     return {
       reviewed: false,
       reviewingTeam: null,
@@ -708,8 +708,8 @@ function lengthRange(key, spinner) {
 function pickLength(spinner, rng, difficulty) {
   const r = rng();
   if (difficulty === "easy") return r < 0.35 ? "full" : r < 0.85 ? "good" : "back_of_length";
-  if (spinner) return r < 0.06 ? "yorker" : r < 0.36 ? "full" : r < 0.82 ? "good" : "back_of_length";
-  return r < 0.08 ? "yorker" : r < 0.3 ? "full" : r < 0.68 ? "good" : r < 0.9 ? "back_of_length" : "short";
+  if (spinner) return r < 0.06 ? "yorker" : r < 0.31 ? "full" : r < 0.77 ? "good" : "back_of_length";
+  return r < 0.08 ? "yorker" : r < 0.33 ? "full" : r < 0.67 ? "good" : r < 0.9 ? "back_of_length" : "short";
 }
 
 // src/shared/lbw.ts
@@ -1139,7 +1139,7 @@ function getPitchPhysics(pitch, isSpinner, rng) {
       return {
         restitution: randRange(rng, 0.5, 0.57),
         paceRetention: randRange(rng, 0.88, 0.93),
-        seamMax: isSpinner ? 0.15 : 1.15,
+        seamMax: isSpinner ? 0.2 : 1.55,
         spinMult: 0.55
       };
     case "dusty":
@@ -1148,11 +1148,11 @@ function getPitchPhysics(pitch, isSpinner, rng) {
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
-        spinMult: 1.45
+        spinMult: 1.85
       };
     case "bouncy":
       return {
-        restitution: randRange(rng, 0.58, 0.66),
+        restitution: randRange(rng, 0.64, 0.72),
         paceRetention: randRange(rng, 0.9, 0.95),
         seamMax: isSpinner ? 0.12 : 0.7,
         spinMult: 0.75
@@ -1221,6 +1221,7 @@ function generateDelivery(options) {
   const legSign = batsmanHand === "right" ? 1 : -1;
   let missesBody = false;
   let isWide = false;
+  let wideUmpiresCall = false;
   if (callMode === "lbw_wides") {
     const extraRng = mulberry32(hashSeed(seed, 777));
     const r = extraRng();
@@ -1230,6 +1231,9 @@ function generateDelivery(options) {
     } else if (r < 0.22) {
       missesBody = true;
       isWide = false;
+      if (difficulty === "realistic" && extraRng() < 0.25) {
+        wideUmpiresCall = true;
+      }
     }
   }
   let targetTruth;
@@ -1253,7 +1257,8 @@ function generateDelivery(options) {
     legSign,
     attempt: 0,
     missesBody,
-    isWide
+    isWide,
+    wideUmpiresCall
   });
 }
 function solveForTarget(ctx) {
@@ -1270,7 +1275,8 @@ function solveForTarget(ctx) {
     legSign,
     attempt,
     missesBody,
-    isWide
+    isWide,
+    wideUmpiresCall
   } = ctx;
   const rng = mulberry32(hashSeed(seed, attempt + 1));
   let notOutReason = "missing_off";
@@ -1353,10 +1359,12 @@ function solveForTarget(ctx) {
     wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
     const tight = randBool(rng, 0.8);
     let offset;
-    if (offSide) {
+    if (wideUmpiresCall) {
+      offset = baseLine + randRange(rng, -0.015, 0.015);
+    } else if (offSide) {
       offset = isWide ? baseLine + (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22)) : baseLine - (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22));
     } else {
-      offset = isWide ? baseLine + (tight ? randRange(rng, 0.03, 0.1) : randRange(rng, 0.11, 0.18)) : baseLine - (tight ? randRange(rng, 0.03, 0.12) : randRange(rng, 0.12, 0.16));
+      offset = isWide ? baseLine + (tight ? randRange(rng, 0.03, 0.09) : randRange(rng, 0.09, 0.14)) : baseLine - (tight ? randRange(rng, 0.03, 0.08) : randRange(rng, 0.07, 0.1));
     }
     targetStumpsX = offSide ? -legSign * offset : legSign * offset;
     shot = "no_shot";
@@ -1482,15 +1490,15 @@ function solveForTarget(ctx) {
   let verdict = evaluateLBW(sim, params);
   if (missesBody) {
     verdict = {
-      truth: isWide ? "WIDE" : "FAIR",
+      truth: wideUmpiresCall ? "UMPIRES_CALL" : isWide ? "WIDE" : "FAIR",
       pitching: "outside_off",
       impact: "outside_off",
       wickets: "missing",
       batFirst: false,
       batAfterPad: false,
       shotOffered: false,
-      reason: isWide ? "WIDE \u2014 ball passed outside the wide guideline" : "FAIR DELIVERY \u2014 ball passed inside the wide guideline",
-      minMargin: 0.15,
+      reason: wideUmpiresCall ? "UMPIRE'S CALL \u2014 ball clipped the wide line" : isWide ? "WIDE \u2014 ball passed outside the wide guideline" : "FAIR DELIVERY \u2014 ball passed inside the wide guideline",
+      minMargin: wideUmpiresCall ? 0.01 : 0.15,
       missesBody: true,
       isWide,
       wideLineX
@@ -1555,7 +1563,7 @@ function scoreDecision(decision, decisionTimeSec, truth, review = null) {
   if (review?.reviewed && review.overturned) {
     return { points: -REVIEW_OVERTURNED_PENALTY, correct: false, timedOut: false, reviewAdjust: -REVIEW_OVERTURNED_PENALTY };
   }
-  const isCorrect = truth === "UMPIRES_CALL" ? decision === "OUT" || decision === "NOT_OUT" : decision === truth;
+  const isCorrect = truth === "UMPIRES_CALL" ? true : decision === truth;
   if (!isCorrect) {
     return { points: 0, correct: false, timedOut: false, reviewAdjust: 0 };
   }
@@ -2053,7 +2061,7 @@ var MultiplayerServer = class {
           const pickCorrect = Math.random() < acc;
           let botDec;
           if (d.verdict.truth === "UMPIRES_CALL") {
-            botDec = Math.random() < 0.5 ? "OUT" : "NOT_OUT";
+            botDec = d.verdict.missesBody ? Math.random() < 0.5 ? "WIDE" : "FAIR" : Math.random() < 0.5 ? "OUT" : "NOT_OUT";
           } else if (pickCorrect) {
             botDec = d.verdict.truth;
           } else if (d.verdict.truth === "WIDE") {

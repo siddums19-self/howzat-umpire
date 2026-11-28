@@ -86,7 +86,7 @@ function getPitchPhysics(pitch: PitchType, isSpinner: boolean, rng: () => number
       return {
         restitution: randRange(rng, 0.5, 0.57),
         paceRetention: randRange(rng, 0.88, 0.93),
-        seamMax: isSpinner ? 0.15 : 1.15,
+        seamMax: isSpinner ? 0.2 : 1.55,
         spinMult: 0.55,
       };
     case 'dusty':
@@ -95,11 +95,11 @@ function getPitchPhysics(pitch: PitchType, isSpinner: boolean, rng: () => number
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
-        spinMult: 1.45,
+        spinMult: 1.85,
       };
     case 'bouncy':
       return {
-        restitution: randRange(rng, 0.58, 0.66),
+        restitution: randRange(rng, 0.64, 0.72),
         paceRetention: randRange(rng, 0.90, 0.95),
         seamMax: isSpinner ? 0.12 : 0.7,
         spinMult: 0.75,
@@ -218,6 +218,7 @@ export function generateDelivery(options: {
 
   let missesBody = false;
   let isWide = false;
+  let wideUmpiresCall = false;
   if (callMode === 'lbw_wides') {
     const extraRng = mulberry32(hashSeed(seed, 777));
     const r = extraRng();
@@ -227,6 +228,9 @@ export function generateDelivery(options: {
     } else if (r < 0.22) {
       missesBody = true;
       isWide = false;
+      if (difficulty === 'realistic' && extraRng() < 0.25) {
+        wideUmpiresCall = true;
+      }
     }
   }
 
@@ -254,6 +258,7 @@ export function generateDelivery(options: {
     attempt: 0,
     missesBody,
     isWide,
+    wideUmpiresCall,
   });
 }
 
@@ -271,6 +276,7 @@ function solveForTarget(ctx: {
   attempt: number;
   missesBody: boolean;
   isWide: boolean;
+  wideUmpiresCall: boolean;
 }): GeneratedDelivery {
   const {
     seed,
@@ -286,6 +292,7 @@ function solveForTarget(ctx: {
     attempt,
     missesBody,
     isWide,
+    wideUmpiresCall,
   } = ctx;
 
   const rng = mulberry32(hashSeed(seed, attempt + 1));
@@ -411,16 +418,19 @@ function solveForTarget(ctx: {
     wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
     const tight = randBool(rng, 0.8);
     let offset: number;
-    if (offSide) {
+    if (wideUmpiresCall) {
+      // Clipping the wide line: Umpire's Call (either WIDE or FAIR is correct)
+      offset = baseLine + randRange(rng, -0.015, 0.015);
+    } else if (offSide) {
       // Off-side: mostly close to the 0.89m wide guideline (not obvious)
       offset = isWide
         ? baseLine + (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22))
         : baseLine - (tight ? randRange(rng, 0.03, 0.11) : randRange(rng, 0.12, 0.22));
     } else {
-      // Leg-side: close to the batsman's body / leg-side line
+      // Leg-side: just outside leg stump (0.22m boundary; fair grazes 0.13-0.19m, wide is 0.25-0.34m)
       offset = isWide
-        ? baseLine + (tight ? randRange(rng, 0.03, 0.10) : randRange(rng, 0.11, 0.18))
-        : baseLine - (tight ? randRange(rng, 0.03, 0.12) : randRange(rng, 0.12, 0.16));
+        ? baseLine + (tight ? randRange(rng, 0.03, 0.09) : randRange(rng, 0.09, 0.14))
+        : baseLine - (tight ? randRange(rng, 0.03, 0.08) : randRange(rng, 0.07, 0.10));
     }
     targetStumpsX = offSide ? -legSign * offset : legSign * offset;
     shot = 'no_shot';
@@ -574,17 +584,19 @@ function solveForTarget(ctx: {
 
   if (missesBody) {
     verdict = {
-      truth: isWide ? 'WIDE' : 'FAIR',
+      truth: wideUmpiresCall ? 'UMPIRES_CALL' : isWide ? 'WIDE' : 'FAIR',
       pitching: 'outside_off',
       impact: 'outside_off',
       wickets: 'missing',
       batFirst: false,
       batAfterPad: false,
       shotOffered: false,
-      reason: isWide
-        ? 'WIDE — ball passed outside the wide guideline'
-        : 'FAIR DELIVERY — ball passed inside the wide guideline',
-      minMargin: 0.15,
+      reason: wideUmpiresCall
+        ? "UMPIRE'S CALL — ball clipped the wide line"
+        : isWide
+          ? 'WIDE — ball passed outside the wide guideline'
+          : 'FAIR DELIVERY — ball passed inside the wide guideline',
+      minMargin: wideUmpiresCall ? 0.01 : 0.15,
       missesBody: true,
       isWide,
       wideLineX,
