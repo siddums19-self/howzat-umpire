@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">HOWZAT! The Umpire\'s Call</string>
+    <string name="title_activity_main">HOWZAT! The Umpire\'s Call</string>
+    <string name="package_name">com.howzat.umpire</string>
+    <string name="custom_url_scheme">com.howzat.umpire</string>
+</resources>

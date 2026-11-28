@@ -1,0 +1,541 @@
+import { BALL_DIAMETER, BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH, STUMP_HEIGHT } from './constants';
+import { intoBatsmanSign, LENGTH_LABEL, LengthKey, lengthRange, pickLength, pickVariation } from './bowling';
+import { evaluateLBW } from './lbw';
+import { simulateDelivery } from './physics';
+import { hashSeed, mulberry32, pick, randBool, randInt, randRange } from './prng';
+import {
+  BatsmanHand,
+  BowlerProfile,
+  BowlingSide,
+  Conditions,
+  DeliveryParams,
+  Difficulty,
+  LbwTruth,
+  LbwVerdict,
+  MatchFormat,
+  PitchType,
+  ShotType,
+  SimulationResult,
+} from './types';
+
+export const BOWLER_POOL: readonly BowlerProfile[] = [
+  { name: 'R. Kalyan', arm: 'right', style: 'fast', isSpinner: false },
+  { name: 'M. Vance', arm: 'left', style: 'fast', isSpinner: false },
+  { name: 'T. Sterling', arm: 'right', style: 'fast_medium', isSpinner: false },
+  { name: 'M. Siddu', arm: 'right', style: 'medium_fast', isSpinner: false },
+  { name: 'D. Morales', arm: 'left', style: 'medium_fast', isSpinner: false },
+  { name: 'A. Perera', arm: 'right', style: 'off_spin', isSpinner: true },
+  { name: 'K. Thorne', arm: 'left', style: 'off_spin', isSpinner: true },
+  { name: 'S. Naidoo', arm: 'right', style: 'leg_spin', isSpinner: true },
+  { name: 'J. Vance-Kerr', arm: 'left', style: 'leg_spin', isSpinner: true },
+];
+
+export interface OverPlan {
+  bowler: BowlerProfile;
+  initialSide: BowlingSide;
+  /** 1-based ball index (2..6) where side switches, or null if no switch */
+  switchAtBall: number | null;
+  batsmanHand: BatsmanHand;
+  /** Per-over outcome balance: shuffled 3 x 'A' / 3 x 'B' and which way round they map */
+  balance: ('A' | 'B')[];
+  aIsOut: boolean;
+  /** Realistic only: the ball (1..6) that is built as an umpire's-call delivery */
+  ucBall: number;
+}
+
+export function planOver(overSeed: number): OverPlan {
+  const rng = mulberry32(overSeed);
+  const bowler = pick(rng, BOWLER_POOL);
+  const initialSide: BowlingSide = randBool(rng, 0.5) ? 'over' : 'around';
+  const switchAtBall = randBool(rng, 0.25) ? randInt(rng, 2, 6) : null;
+  const batsmanHand: BatsmanHand = randBool(rng, 0.72) ? 'right' : 'left';
+  // Outcome balance across the over (drawn after the fields above so they are unchanged)
+  const balance: ('A' | 'B')[] = ['A', 'A', 'A', 'B', 'B', 'B'];
+  for (let i = balance.length - 1; i > 0; i--) {
+    const j = randInt(rng, 0, i);
+    [balance[i], balance[j]] = [balance[j], balance[i]];
+  }
+  const aIsOut = randBool(rng, 0.5);
+  const ucBall = randInt(rng, 1, 6);
+  return { bowler, initialSide, switchAtBall, batsmanHand, balance, aIsOut, ucBall };
+}
+
+/**
+ * Target verdict for ball `ballInOver` (1..6) so OUT / NOT OUT are balanced within
+ * every over (guessing never pays). Realistic overs contain one umpire's-call ball.
+ */
+export function targetForBall(plan: OverPlan, ballInOver: number, difficulty: Difficulty): LbwTruth {
+  const idx = Math.min(6, Math.max(1, ballInOver)) - 1;
+  if (difficulty === 'realistic' && ballInOver === plan.ucBall) return 'UMPIRES_CALL';
+  const sym = plan.balance[idx];
+  return (sym === 'A') === plan.aIsOut ? 'OUT' : 'NOT_OUT';
+}
+
+function getPitchPhysics(pitch: PitchType, isSpinner: boolean, rng: () => number) {
+  switch (pitch) {
+    case 'green':
+      return {
+        restitution: randRange(rng, 0.5, 0.57),
+        paceRetention: randRange(rng, 0.88, 0.93),
+        seamMax: isSpinner ? 0.15 : 1.15,
+        spinMult: 0.55,
+      };
+    case 'dusty':
+      return {
+        // low and occasionally uneven
+        restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
+        paceRetention: randRange(rng, 0.78, 0.86),
+        seamMax: isSpinner ? 0.25 : 0.6,
+        spinMult: 1.45,
+      };
+    case 'bouncy':
+      return {
+        restitution: randRange(rng, 0.58, 0.66),
+        paceRetention: randRange(rng, 0.90, 0.95),
+        seamMax: isSpinner ? 0.12 : 0.7,
+        spinMult: 0.75,
+      };
+    case 'flat':
+    default:
+      return {
+        restitution: randRange(rng, 0.5, 0.55),
+        paceRetention: randRange(rng, 0.86, 0.91),
+        seamMax: isSpinner ? 0.1 : 0.35,
+        spinMult: 0.7,
+      };
+  }
+}
+
+function getSwingAccel(
+  conditions: Conditions,
+  format: MatchFormat,
+  pitch: PitchType,
+  isSpinner: boolean,
+  rng: () => number,
+  difficulty: Difficulty = 'easy'
+): { swingAccel: number; lateSwingFactor: number } {
+  if (isSpinner) return { swingAccel: 0, lateSwingFactor: 0 };
+
+  let baseMax = 1.0;
+  if (conditions === 'overcast') baseMax = 1.9;
+  else if (conditions === 'night') baseMax = 1.35;
+  // Realistic: visibly bigger, condition-driven movement (overcast hoops, day swings a little)
+  if (difficulty === 'realistic') baseMax *= conditions === 'overcast' ? 1.75 : conditions === 'night' ? 1.6 : 1.45;
+
+  const formatMult = format === 'test' ? 1.15 : 0.85;
+  const lateSwingFactor =
+    format === 'test'
+      ? pitch === 'dusty' || pitch === 'flat'
+        ? randBool(rng, 0.25)
+          ? 0.5
+          : 0.25
+        : 0.25
+      : 0.12;
+
+  const dir = randBool(rng, 0.5) ? 1 : -1;
+  return {
+    swingAccel: dir * randRange(rng, 0.2, baseMax * formatMult),
+    lateSwingFactor,
+  };
+}
+
+function getSpinParams(
+  bowler: BowlerProfile,
+  batsmanHand: BatsmanHand,
+  pitchMult: number,
+  rng: () => number
+): { spinDeviation: number; driftAccel: number; spinRpm: number } {
+  if (!bowler.isSpinner) {
+    return { spinDeviation: 0, driftAccel: 0, spinRpm: randRange(rng, 900, 1400) };
+  }
+
+  let turnSign = 1;
+  if (bowler.arm === 'right') {
+    turnSign = bowler.style === 'off_spin' ? 1 : -1;
+  } else {
+    turnSign = bowler.style === 'off_spin' ? -1 : 1;
+  }
+  if (batsmanHand === 'left') turnSign *= -1;
+
+  const isSkidder = randBool(rng, 0.14);
+  const mag = isSkidder ? randRange(rng, 0.15, 0.4) : randRange(rng, 0.75, 1.85) * pitchMult;
+  const spinDeviation = turnSign * mag;
+  const driftAccel = -turnSign * randRange(rng, 0.2, 0.65);
+  const spinRpm = randRange(rng, 1800, 2600);
+
+  return { spinDeviation, driftAccel, spinRpm };
+}
+
+function getReleaseX(arm: 'right' | 'left', side: BowlingSide, rng: () => number): number {
+  // Delivered from wide on the crease: well clear of the stumps and the umpire.
+  const mag = side === 'over' ? randRange(rng, 0.55, 0.72) : randRange(rng, 0.68, 0.88);
+  const sign = arm === 'right' ? (side === 'over' ? -1 : 1) : side === 'over' ? 1 : -1;
+  return sign * mag;
+}
+
+export interface GeneratedDelivery {
+  params: DeliveryParams;
+  simulation: SimulationResult;
+  verdict: LbwVerdict;
+}
+
+export function generateDelivery(options: {
+  seed: number;
+  bowler: BowlerProfile;
+  bowlingSide: BowlingSide;
+  batsmanHand: BatsmanHand;
+  conditions: Conditions;
+  pitch: PitchType;
+  format: MatchFormat;
+  difficulty: Difficulty;
+  forcedTarget?: LbwTruth;
+}): GeneratedDelivery {
+  const {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    forcedTarget,
+  } = options;
+
+  const rng = mulberry32(seed);
+  const legSign = batsmanHand === 'right' ? 1 : -1;
+
+  // 1. Pick target outcome (~50% OUT, ~50% NOT OUT; 17% Umpire's Call in Realistic)
+  let targetTruth: LbwTruth;
+  if (forcedTarget) {
+    targetTruth = forcedTarget;
+  } else if (difficulty === 'realistic' && randBool(rng, 0.17)) {
+    targetTruth = 'UMPIRES_CALL';
+  } else {
+    targetTruth = randBool(rng, 0.5) ? 'OUT' : 'NOT_OUT';
+  }
+
+  return solveForTarget({
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    targetTruth,
+    legSign,
+    attempt: 0,
+  });
+}
+
+function solveForTarget(ctx: {
+  seed: number;
+  bowler: BowlerProfile;
+  bowlingSide: BowlingSide;
+  batsmanHand: BatsmanHand;
+  conditions: Conditions;
+  pitch: PitchType;
+  format: MatchFormat;
+  difficulty: Difficulty;
+  targetTruth: LbwTruth;
+  legSign: number;
+  attempt: number;
+}): GeneratedDelivery {
+  const {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    targetTruth,
+    legSign,
+    attempt,
+  } = ctx;
+
+  const rng = mulberry32(hashSeed(seed, attempt + 1));
+
+  type NotOutReason =
+    | 'missing_off'
+    | 'missing_leg'
+    | 'missing_high'
+    | 'outside_leg_pitch'
+    | 'outside_off_impact'
+    | 'bat_first';
+
+  let notOutReason: NotOutReason = 'missing_off';
+  if (targetTruth === 'NOT_OUT') {
+    const r = rng();
+    if (r < 0.22) notOutReason = 'missing_off';
+    else if (r < 0.40) notOutReason = 'missing_leg';
+    else if (r < 0.60) notOutReason = 'missing_high';
+    else if (r < 0.76) notOutReason = 'outside_leg_pitch';
+    else if (r < 0.90) notOutReason = 'outside_off_impact';
+    else notOutReason = 'bat_first';
+  }
+
+  // Delivery type for this bowler (stock ~80%, specials ~20%) and the length bowled
+  const variation = pickVariation(bowler, rng, difficulty);
+  let lengthKey: LengthKey = variation.length ?? pickLength(bowler.isSpinner, rng, difficulty);
+  if (notOutReason === 'missing_high') lengthKey = bowler.isSpinner ? 'back_of_length' : rng() < 0.5 ? 'back_of_length' : 'short';
+  else if (lengthKey === 'short' && (targetTruth !== 'NOT_OUT')) lengthKey = 'back_of_length';
+
+  // The batsman's shot suits the length
+  const frontShots: ShotType[] = bowler.isSpinner
+    ? ['forward_defence', 'sweep_miss', 'flick_miss', 'drive_miss', 'no_shot']
+    : ['forward_defence', 'drive_miss', 'flick_miss', 'no_shot'];
+  const goodShots: ShotType[] = bowler.isSpinner
+    ? ['forward_defence', 'back_defence', 'sweep_miss', 'flick_miss', 'no_shot']
+    : ['forward_defence', 'back_defence', 'flick_miss', 'no_shot'];
+  const backShots: ShotType[] = ['back_defence', 'flick_miss', 'no_shot'];
+  let shot: ShotType = pick(
+    rng,
+    lengthKey === 'yorker' ? backShots : lengthKey === 'full' ? frontShots : lengthKey === 'good' ? goodShots : backShots
+  );
+  if ((notOutReason === 'outside_off_impact' || notOutReason === 'bat_first') && shot === 'no_shot') {
+    shot = 'forward_defence';
+  }
+
+  const baseKmh =
+    bowler.style === 'fast'
+      ? randRange(rng, 138, 150)
+      : bowler.style === 'fast_medium'
+        ? randRange(rng, 130, 140)
+        : bowler.style === 'medium_fast'
+          ? randRange(rng, 120, 132)
+          : randRange(rng, 78, 95);
+  // spinners' quicker balls stay within the spinner range (78-95 km/h)
+  const speedKmh = bowler.isSpinner
+    ? Math.min(94, Math.max(78.5, baseKmh * variation.speedMult))
+    : baseKmh * variation.speedMult;
+  const speedMs = speedKmh / 3.6;
+  const intoSign = intoBatsmanSign(batsmanHand);
+
+  // retries progressively tame the movement so the target verdict stays reachable
+  const damp = attempt >= 6 ? 0.35 : attempt >= 2 ? 0.65 : 1.0;
+  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng);
+  pitchPhys.restitution += variation.bounceDelta;
+  pitchPhys.paceRetention = Math.min(0.97, pitchPhys.paceRetention + variation.paceRetentionDelta);
+  const swingRaw = getSwingAccel(
+    conditions,
+    format,
+    pitch,
+    bowler.isSpinner,
+    rng,
+    difficulty
+  );
+  let swingAccel = swingRaw.swingAccel * variation.swingMult * damp;
+  if (variation.swingDir) swingAccel = Math.abs(swingAccel) * variation.swingDir * intoSign;
+  const lateSwingFactor = variation.lateSwing ?? swingRaw.lateSwingFactor;
+  const realistic = difficulty === 'realistic';
+  let { spinDeviation, driftAccel, spinRpm } = getSpinParams(
+    bowler,
+    batsmanHand,
+    pitchPhys.spinMult,
+    rng
+  );
+  if (realistic) {
+    spinDeviation *= 1.3;
+    driftAccel *= 1.25;
+  }
+  spinDeviation *= variation.turnMult;
+  driftAccel *= variation.driftMult;
+  spinDeviation *= damp;
+  driftAccel *= damp;
+  let seamDeviation = bowler.isSpinner
+    ? 0
+    : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1)) * damp;
+  seamDeviation *= variation.seamMult;
+  if (variation.seamDir && !bowler.isSpinner) seamDeviation = Math.abs(seamDeviation) * variation.seamDir * intoSign;
+
+  const releasePos = {
+    x: getReleaseX(bowler.arm, bowlingSide, rng),
+    y: randRange(rng, 1.94, 2.12),
+    z: PITCH_LENGTH - 1.05,
+  };
+
+  let padZ =
+    shot === 'forward_defence' || shot === 'drive_miss' || shot === 'sweep_miss'
+      ? randRange(rng, 1.65, 2.05)
+      : randRange(rng, 1.15, 1.5);
+
+  const marginPad = difficulty === 'easy' ? BALL_DIAMETER + 0.025 : 0.025;
+
+  // Target stumps plane (z=0) and bounceZ
+  let targetStumpsX = 0;
+  // Length: pitching distance from the stumps for the chosen bucket, kept in front of the pad
+  const [lenLo, lenHi] = lengthRange(lengthKey, bowler.isSpinner);
+  let targetBounceZ = randRange(rng, lenLo, lenHi);
+  if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
+  if (realistic && attempt < 4 && lengthKey !== 'yorker' && randBool(rng, 0.05)) targetBounceZ = 0.3; // full toss
+
+  if (targetTruth === 'OUT') {
+    const maxStumpX = difficulty === 'easy' ? HALF_STUMP_WIDTH * 0.55 : HALF_STUMP_WIDTH * 0.92;
+    targetStumpsX = randRange(rng, -maxStumpX, maxStumpX);
+  } else if (targetTruth === 'UMPIRES_CALL') {
+    const side = randBool(rng, 0.5) ? 1 : -1;
+    targetStumpsX = side * (HALF_STUMP_WIDTH + randRange(rng, 0.008, BALL_RADIUS * 0.7));
+  } else {
+    switch (notOutReason) {
+      case 'missing_off':
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        break;
+      case 'missing_leg':
+        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        break;
+      case 'missing_high':
+        targetStumpsX = randRange(rng, -0.08, 0.08);
+        break;
+      case 'outside_leg_pitch':
+        targetStumpsX = legSign * randRange(rng, 0.08, 0.22);
+        break;
+      case 'outside_off_impact':
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + 0.03, HALF_STUMP_WIDTH + marginPad + 0.15);
+        break;
+      case 'bat_first':
+        targetStumpsX = randRange(rng, -0.06, 0.06);
+        break;
+    }
+  }
+
+  const batFirst = targetTruth === 'NOT_OUT' && notOutReason === 'bat_first';
+  const batAfterPad = !batFirst && randBool(rng, 0.08);
+  const hasEdge = batFirst || batAfterPad;
+  const edgeDeflection = hasEdge
+    ? {
+        x: (randBool(rng, 0.5) ? 1 : -1) * (difficulty === 'easy' ? 0.9 : 0.35),
+        y: difficulty === 'easy' ? 0.35 : 0.12,
+        z: 0.4,
+      }
+    : { x: 0, y: 0, z: 0 };
+
+  const totalFlightTime = releasePos.z / speedMs;
+  let vx = (targetStumpsX - releasePos.x) / totalFlightTime;
+  const vz = -speedMs;
+
+  const computeVyForBounceZ = (bZ: number) => {
+    const tB = Math.max(0.15, (releasePos.z - bZ) / speedMs);
+    return -(releasePos.y - BALL_RADIUS) / tB - 0.5 * 9.81 * tB;
+  };
+
+  let vy = computeVyForBounceZ(targetBounceZ);
+
+  let params: DeliveryParams = {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    shot,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    releasePos,
+    releaseVel: { x: vx, y: vy, z: vz },
+    swingAccel,
+    lateSwingFactor,
+    seamDeviation,
+    spinDeviation,
+    driftAccel,
+    spinRpm,
+    restitution: pitchPhys.restitution,
+    paceRetention: pitchPhys.paceRetention,
+    padTarget: { x: targetStumpsX, y: 0.35, z: padZ },
+    batFirst,
+    batAfterPad,
+    hasEdge,
+    edgeDeflection,
+    appealIntensity: rng(),
+    variation: variation.name,
+  };
+
+  let sim = simulateDelivery(params);
+
+  // Pre-solve so the ball really pitches at the chosen length (drag makes the simple
+  // ballistic estimate pitch short) and roughly at the target line.
+  if (targetBounceZ > 1) {
+    for (let k = 0; k < 8; k++) {
+      if (!sim.bouncePos) {
+        vy -= 0.4;
+      } else {
+        const errZ = targetBounceZ - sim.bouncePos.z;
+        if (Math.abs(errZ) < 0.05) break;
+        vy -= errZ * 0.22;
+      }
+      vx += ((targetStumpsX - sim.stumpsPos.x) / totalFlightTime) * 0.6;
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
+  }
+
+  // Iterative solver: converge stumpsPos.x -> targetStumpsX and stumpsPos.y -> targetStumpsY
+  // Keep the bowled length: take the height this length naturally reaches at the
+  // stumps, only nudging it into the band the target verdict needs.
+  const natH = sim.stumpsPos.y;
+  const highMin = STUMP_HEIGHT + BALL_RADIUS + (difficulty === 'easy' ? BALL_DIAMETER + 0.04 : 0.06);
+  const lowBand: [number, number] = difficulty === 'easy' ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
+  const targetStumpsY =
+    notOutReason === 'missing_high' && targetTruth === 'NOT_OUT'
+      ? Math.max(natH, highMin)
+      : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
+
+  for (let iter = 0; iter < 12; iter++) {
+    const errX = targetStumpsX - sim.stumpsPos.x;
+    const errY = targetStumpsY - sim.stumpsPos.y;
+    if (Math.abs(errX) < 0.008 && Math.abs(errY) < 0.025) break;
+
+    vx += (errX / totalFlightTime) * 0.75;
+
+    if (sim.bouncePos !== null) {
+      // Bounced: to lower stumpsPos.y, bounce closer to stumps -> vy less negative (+errY decreases vy, -errY increases vy)
+      vy -= errY * 1.4;
+    } else {
+      // Full toss: to lower stumpsPos.y, vy more negative
+      vy += errY * 1.4;
+    }
+
+    params = {
+      ...params,
+      releaseVel: { x: vx, y: vy, z: vz },
+      padTarget: { x: sim.impactPos.x, y: sim.impactPos.y, z: padZ },
+    };
+    sim = simulateDelivery(params);
+  }
+
+  // Ensure outside_leg_pitch actually bounces outside leg
+  if (targetTruth === 'NOT_OUT' && notOutReason === 'outside_leg_pitch') {
+    const desiredBounceX = legSign * (HALF_STUMP_WIDTH + marginPad + 0.05);
+    if (sim.bouncePos && sim.bouncePos.x * legSign <= HALF_STUMP_WIDTH + 0.01) {
+      vx += (desiredBounceX - sim.bouncePos.x) / Math.max(0.2, sim.bounceTime || 0.35);
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
+  }
+
+  const verdict = evaluateLBW(sim, params);
+
+  // If the achieved verdict doesn't match targetTruth (or Easy got UMPIRES_CALL), retry cleanly
+  if (verdict.truth !== targetTruth && attempt < 12) {
+    return solveForTarget({ ...ctx, attempt: attempt + 1 });
+  }
+
+  // Label the length actually bowled (after solving)
+  let lengthLabel = 'Full toss';
+  if (sim.bouncePos) {
+    const d = sim.bouncePos.z;
+    const keys: LengthKey[] = ['yorker', 'full', 'good', 'back_of_length', 'short'];
+    lengthLabel = LENGTH_LABEL.short;
+    for (const k of keys) {
+      if (d <= lengthRange(k, bowler.isSpinner)[1]) {
+        lengthLabel = LENGTH_LABEL[k];
+        break;
+      }
+    }
+  }
+  params = { ...params, lengthLabel };
+  return { params, simulation: sim, verdict };
+}

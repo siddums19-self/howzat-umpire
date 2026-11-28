@@ -1,0 +1,879 @@
+import { CAREER_ASSIGNMENTS, CareerAssignment, CareerTier, createInitialCareerSave } from '@shared/career';
+import { DECISION_TIME_LIMIT } from '@shared/constants';
+import { createInitialDrsState, DrsOutcome, DrsState, resolveDRS } from '@shared/drs';
+import { bowlerTypeLabel } from '@shared/bowling';
+import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/deliveryStats';
+import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
+import { hashSeed } from '@shared/prng';
+import { scoreDecision } from '@shared/scoring';
+import { CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
+import { AudioEngine } from './audio/AudioEngine';
+import { GameScene } from './engine/GameScene';
+import { QualityManager } from './engine/QualityManager';
+import { NativeBridge } from './native/NativeBridge';
+import { ApiClient } from './net/ApiClient';
+import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
+import { AppSettings, MenuOverlay } from './ui/MenuOverlay';
+
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const hud = document.getElementById('hud') as HTMLDivElement;
+
+let appSettings: AppSettings = {
+  masterVol: 0.8,
+  crowdVol: 0.75,
+  sfxVol: 0.7,
+  muted: false,
+  quality: 'auto',
+  showFps: true,
+};
+
+let matchSettings: MatchSettings = {
+  conditions: 'day',
+  pitch: 'flat',
+  format: 'test',
+  overs: 1,
+  difficulty: 'realistic',
+  camera: 'fpv',
+};
+
+let activeCareerAssignment: CareerAssignment | null = null;
+let totalPoints = 0;
+let ballsJudged = 0;
+let correctCount = 0;
+let matchSeed = Math.floor(Date.now() % 1000000);
+let currentOver = 1;
+let ballInOver = 0;
+let overPlan: OverPlan = planOver(hashSeed(matchSeed, currentOver));
+let drsState: DrsState = createInitialDrsState();
+let lastDrsOutcome: DrsOutcome | null = null;
+
+let currentParams: DeliveryParams | null = null;
+let currentVerdict: LbwVerdict | null = null;
+let sideSwitchNotice = '';
+
+let mpActive = false;
+let mpClient: MultiplayerClient | null = null;
+/** Multiplayer "Bowl next": auto after this countdown once the replay has finished. */
+const MP_NEXT_BALL_SEC = 4;
+let mpNextDeadline = 0;
+let mpNextTimer = 0;
+let mpWaitingOthers = false;
+
+function clearMpNextCountdown(): void {
+  window.clearInterval(mpNextTimer);
+  mpNextTimer = 0;
+  mpWaitingOthers = false;
+}
+
+function mpNextLabel(): string {
+  const last = mpBallIndex >= matchSettings.overs * 6;
+  if (mpWaitingOthers) return 'Waiting for the other umpires…';
+  const left = Math.max(0, Math.ceil((mpNextDeadline - performance.now()) / 1000));
+  return `${last ? 'Final standings' : 'Bowl next'} (${left}s)`;
+}
+
+function startMpNextCountdown(): void {
+  clearMpNextCountdown();
+  mpNextDeadline = performance.now() + MP_NEXT_BALL_SEC * 1000;
+  mpNextTimer = window.setInterval(() => {
+    if (performance.now() >= mpNextDeadline) {
+      mpReadyNext();
+      return;
+    }
+    const btn = document.getElementById('btn-mp-next');
+    if (btn) btn.textContent = mpNextLabel();
+  }, 200);
+}
+
+function mpReadyNext(): void {
+  if (mpWaitingOthers || !mpClient) return;
+  window.clearInterval(mpNextTimer);
+  mpWaitingOthers = true;
+  mpClient.sendReadyNext(mpBallIndex);
+  renderHud();
+}
+let mpPlayers: MpPlayerSummary[] = [];
+let mpBallIndex = 0;
+let mpIsPrivate = false;
+let mpIsHost = false;
+let mpStandings: MpPlayerSummary[] = [];
+
+type UiState = 'ready' | 'bowling' | 'appeal' | 'deciding' | 'drs_intro' | 'replay' | 'result' | 'match_over' | 'over_view';
+
+/** Actual paths of the balls bowled in the current over (for the end-of-over view). */
+interface OverBall {
+  samples: TrajectorySample[];
+  label: string;
+}
+let overBalls: OverBall[] = [];
+let overViewReturn: UiState = 'result';
+let uiState: UiState = 'ready';
+let decisionStartMs = 0;
+let decisionTimerRaf = 0;
+let lastResultHtml = '';
+let fpsText = '60 fps (auto)';
+let contextLost = false;
+let portraitHintDismissed = false;
+let lastTickSec = 3;
+
+const audio = new AudioEngine();
+const qualityManager = new QualityManager(appSettings.quality, (cfg) => {
+  scene.applyQuality(cfg);
+});
+
+const scene = new GameScene(
+  canvas,
+  qualityManager,
+  {
+    onAppeal: (intensity) => {
+      if (uiState === 'bowling') {
+        uiState = 'appeal';
+        renderHud(intensity > 0.5 ? 'HOWZAT!!' : 'HOWZAT!');
+      }
+    },
+    onBallDead: () => {
+      if (currentStats) lastSpeedKmh = currentStats.speedKmh;
+      if (uiState === 'bowling' || uiState === 'appeal') {
+        uiState = 'deciding';
+        decisionStartMs = performance.now();
+        lastTickSec = 3;
+        startDecisionTimer();
+      }
+    },
+    onContextLost: (lost) => {
+      contextLost = lost;
+      renderHud();
+    },
+    onFpsUpdate: (fps, tier) => {
+      fpsText = `${fps} fps (${tier})`;
+      const fpsEl = document.getElementById('fps-meter');
+      if (fpsEl) fpsEl.textContent = fpsText;
+    },
+  },
+  audio
+);
+
+const menu = new MenuOverlay(
+  {
+    onStartQuickPlay: (settings) => {
+      audio.unlock();
+      mpActive = false;
+      activeCareerAssignment = null;
+      startMatch(settings);
+    },
+    onStartCareerMatch: (assignment, resume) => {
+      audio.unlock();
+      mpActive = false;
+      activeCareerAssignment = assignment;
+      const save = menu.getCareerSave();
+      if (resume && save?.activeMatch) {
+        const m = save.activeMatch;
+        matchSeed = m.seed;
+        currentOver = m.over;
+        ballInOver = m.ballInOver;
+        totalPoints = m.points;
+        correctCount = m.correct;
+        ballsJudged = m.ballsJudged;
+        drsState = { battingReviews: m.battingReviews, fieldingReviews: m.fieldingReviews };
+        overPlan = planOver(hashSeed(matchSeed, currentOver));
+        matchSettings = {
+          conditions: assignment.conditions,
+          pitch: assignment.pitch,
+          format: assignment.format,
+          overs: assignment.overs,
+          difficulty: assignment.difficulty,
+          camera: 'fpv',
+        };
+        uiState = 'ready';
+        scene.applyMatchEnvironment(matchSettings.conditions, matchSettings.pitch, matchSettings.format);
+        scene.setCameraView('fpv');
+        renderHud();
+      } else {
+        startMatch({
+          conditions: assignment.conditions,
+          pitch: assignment.pitch,
+          format: assignment.format,
+          overs: assignment.overs,
+          difficulty: assignment.difficulty,
+          camera: 'fpv',
+        });
+      }
+    },
+    onStartMultiplayerMatch: (client, settings: MpRoomSettings, players, isPrivate, isHost) => {
+      audio.unlock();
+      mpActive = true;
+      mpClient = client;
+      mpPlayers = players;
+      mpIsPrivate = isPrivate;
+      mpIsHost = isHost;
+      mpStandings = [];
+      activeCareerAssignment = null;
+      startMatch({
+        conditions: settings.conditions,
+        pitch: settings.pitch,
+        format: settings.format,
+        overs: settings.overs,
+        difficulty: 'realistic',
+        camera: settings.camera,
+      });
+
+      // Hook into ws messages during match
+      (client as unknown as { onMessage: (m: Record<string, unknown>) => void }).onMessage = (msg) => {
+        const t = String(msg.type ?? '');
+        if (t === 'ball_start') {
+          clearMpNextCountdown();
+          mpBallIndex = Number(msg.ballIndex);
+          currentOver = Number(msg.over);
+          ballInOver = Number(msg.ballInOver);
+          if (ballInOver === 1 && currentOver > 1) drsState = createInitialDrsState();
+          lastDrsOutcome = null;
+          sideSwitchNotice = msg.switchNotice ? `Bowler switches to ${msg.bowlingSide} the wicket!` : '';
+          const gen = generateDelivery({
+            seed: Number(msg.ballSeed),
+            bowler: msg.bowler as DeliveryParams['bowler'],
+            bowlingSide: msg.bowlingSide as DeliveryParams['bowlingSide'],
+            batsmanHand: msg.batsmanHand as DeliveryParams['batsmanHand'],
+            conditions: matchSettings.conditions,
+            pitch: matchSettings.pitch,
+            format: matchSettings.format,
+            difficulty: 'realistic',
+            forcedTarget: (msg.target as LbwTruth | undefined) ?? undefined,
+          });
+          currentParams = gen.params;
+          currentStats = computeDeliveryStats(gen.params, gen.simulation);
+          if (ballInOver === 1) {
+            overBalls = [];
+            sideSwitchNotice = `Over ${currentOver}: ${gen.params.bowler.name} — ${bowlerTypeLabel(gen.params.bowler)}, ${gen.params.bowlingSide} the wicket`;
+          }
+          rememberBall(gen.params, gen.simulation);
+          currentVerdict = gen.verdict;
+          uiState = 'bowling';
+          renderHud();
+          scene.startDelivery(currentParams, gen.simulation);
+        } else if (t === 'leaderboard') {
+          mpPlayers = (msg.players as MpPlayerSummary[]) ?? mpPlayers;
+          renderHud();
+        } else if (t === 'match_end') {
+          clearMpNextCountdown();
+          mpStandings = (msg.standings as MpPlayerSummary[]) ?? [];
+          uiState = 'match_over';
+          renderHud();
+        }
+      };
+    },
+    onSettingsChange: (s) => {
+      appSettings = s;
+      audio.setVolumes(s.masterVol, s.crowdVol, s.sfxVol, s.muted);
+      qualityManager.setSetting(s.quality);
+      renderHud();
+    },
+  },
+  appSettings
+);
+
+function startMatch(settings: MatchSettings): void {
+  void NativeBridge.setKeepAwake(true);
+  matchSettings = settings;
+  matchSeed = Math.floor(Date.now() % 1000000);
+  if (import.meta.env.DEV) {
+    const forced = new URLSearchParams(location.search).get('seed');
+    if (forced) matchSeed = Number(forced);
+  }
+  currentOver = 1;
+  ballInOver = 0;
+  totalPoints = 0;
+  ballsJudged = 0;
+  correctCount = 0;
+  drsState = createInitialDrsState();
+  lastSpeedKmh = null;
+  overPlan = planOver(hashSeed(matchSeed, currentOver));
+  uiState = 'ready';
+  scene.applyMatchEnvironment(settings.conditions, settings.pitch, settings.format);
+  scene.setCameraView(settings.camera);
+  renderHud();
+}
+
+/** Stop everything about the current match and show the home screen. */
+function leaveMatch(): void {
+  cancelAnimationFrame(decisionTimerRaf);
+  clearMpNextCountdown();
+  if (mpActive) {
+    mpClient?.close();
+    mpClient = null;
+    mpActive = false;
+  }
+  scene.abortToIdle();
+  uiState = 'ready';
+  void NativeBridge.setKeepAwake(false);
+  menu.show(menu.getUser() ? 'home' : 'quickplay');
+}
+
+/** Home button: confirm while a match is in progress (the decision clock is paused meanwhile). */
+function goHome(): void {
+  audio.unlock();
+  audio.playUiClick();
+  let question = '';
+  if (uiState !== 'match_over') {
+    question = mpActive
+      ? 'Leave this multiplayer match and go to the home screen?'
+      : activeCareerAssignment
+        ? 'Go to the home screen? Career progress is saved up to the last completed ball.'
+        : 'Go to the home screen? This Quick Play match will end.';
+  }
+  if (question) {
+    const t0 = performance.now();
+    scene.setPaused(true);
+    const ok = confirm(question);
+    scene.setPaused(false);
+    // the dialog's time doesn't count against the umpire
+    decisionStartMs += performance.now() - t0;
+    if (!ok) return;
+  }
+  leaveMatch();
+}
+
+function startDecisionTimer(): void {
+  cancelAnimationFrame(decisionTimerRaf);
+  const tick = () => {
+    if (uiState !== 'deciding') return;
+    const elapsed = (performance.now() - decisionStartMs) / 1000;
+    const remaining = Math.max(0, DECISION_TIME_LIMIT - elapsed);
+    if (remaining <= 0) {
+      submitDecision(null, DECISION_TIME_LIMIT);
+      return;
+    }
+    const timerEl = document.getElementById('timer-val');
+    const ringEl = document.getElementById('timer-ring');
+    if (timerEl) timerEl.textContent = remaining.toFixed(1);
+    scene.updateScoreboard(overBallText(), totalPoints, remaining, lastSpeedKmh);
+    if (ringEl) ringEl.classList.toggle('urgent', remaining <= 2.0);
+    if (remaining <= 2.0 && Math.ceil(remaining) < lastTickSec) {
+      lastTickSec = Math.ceil(remaining);
+      audio.playTimerTick();
+    }
+    decisionTimerRaf = requestAnimationFrame(tick);
+  };
+  renderHud();
+  decisionTimerRaf = requestAnimationFrame(tick);
+}
+
+function bowlNextBall(): void {
+  audio.unlock();
+  audio.playUiClick();
+
+  const totalBalls = matchSettings.overs * 6;
+  if (ballsJudged >= totalBalls) {
+    uiState = 'match_over';
+    renderHud();
+    return;
+  }
+
+  // End of an over: show the next bowler's type first, then bowl on the next tap
+  if (ballInOver >= 6 && uiState === 'result') {
+    uiState = 'ready';
+    scene.clearOverSummary();
+    renderHud();
+    return;
+  }
+
+  ballInOver++;
+  if (ballInOver > 6) {
+    currentOver++;
+    ballInOver = 1;
+    overPlan = planOver(hashSeed(matchSeed, currentOver));
+    drsState = createInitialDrsState();
+  }
+  if (ballInOver === 1) overBalls = [];
+  lastDrsOutcome = null;
+
+  const swapped = overPlan.switchAtBall !== null && ballInOver >= overPlan.switchAtBall;
+  const bowlingSide = swapped
+    ? overPlan.initialSide === 'over'
+      ? 'around'
+      : 'over'
+    : overPlan.initialSide;
+
+  sideSwitchNotice =
+    overPlan.switchAtBall === ballInOver
+      ? `Bowler switches to ${bowlingSide} the wicket!`
+      : '';
+
+  const seed = hashSeed(matchSeed, currentOver, ballInOver);
+  const generated = generateDelivery({
+    seed,
+    bowler: overPlan.bowler,
+    bowlingSide,
+    batsmanHand: overPlan.batsmanHand,
+    conditions: matchSettings.conditions,
+    pitch: matchSettings.pitch,
+    format: matchSettings.format,
+    difficulty: matchSettings.difficulty,
+    forcedTarget: targetForBall(overPlan, ballInOver, matchSettings.difficulty),
+  });
+  currentParams = generated.params;
+  currentStats = computeDeliveryStats(generated.params, generated.simulation);
+  rememberBall(generated.params, generated.simulation);
+  currentVerdict = generated.verdict;
+
+  uiState = 'bowling';
+  renderHud();
+  scene.startDelivery(currentParams, generated.simulation);
+}
+
+async function persistAfterBall(
+  correct: boolean,
+  points: number,
+  elapsed: number,
+  overturned: boolean,
+  matchCompleted: boolean
+): Promise<void> {
+  if (!menu.getUser() || !currentVerdict) return;
+  try {
+    await ApiClient.recordBallStat({
+      correct,
+      points,
+      decisionTime: elapsed,
+      truth: currentVerdict.truth,
+      overturned,
+      pitch: matchSettings.pitch,
+      conditions: matchSettings.conditions,
+      matchCompleted,
+      matchPoints: totalPoints,
+    });
+
+    if (activeCareerAssignment) {
+      const save = menu.getCareerSave() ?? createInitialCareerSave();
+      if (matchCompleted) {
+        const acc = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
+        const passed = acc >= activeCareerAssignment.requiredAccuracy;
+        if (passed && !save.completedAssignments.includes(activeCareerAssignment.id)) {
+          save.completedAssignments.push(activeCareerAssignment.id);
+          save.umpireRating += 50;
+          const tiers: CareerTier[] = ['Club', 'Domestic', 'International', 'Elite Panel'];
+          const completedInTier = CAREER_ASSIGNMENTS.filter(
+            (a) => a.tier === activeCareerAssignment!.tier && save.completedAssignments.includes(a.id)
+          ).length;
+          if (completedInTier >= 4 && save.tierIndex < tiers.length - 1) {
+            save.tierIndex++;
+          }
+          if (!save.unlockedVenues.includes(activeCareerAssignment.venue)) {
+            save.unlockedVenues.push(activeCareerAssignment.venue);
+          }
+        }
+        save.activeMatch = null;
+      } else {
+        save.activeMatch = {
+          assignmentId: activeCareerAssignment.id,
+          seed: matchSeed,
+          over: currentOver,
+          ballInOver,
+          points: totalPoints,
+          correct: correctCount,
+          ballsJudged,
+          battingReviews: drsState.battingReviews,
+          fieldingReviews: drsState.fieldingReviews,
+        };
+      }
+      menu.setCareerSave(save);
+      await ApiClient.saveCareer(save);
+    }
+  } catch (err) {
+    console.warn('Persist error:', err);
+  }
+}
+
+function submitDecision(decision: UmpireDecision | null, overrideTime?: number): void {
+  if (uiState !== 'deciding' || !currentVerdict || !currentParams) return;
+  cancelAnimationFrame(decisionTimerRaf);
+
+  const elapsed =
+    overrideTime !== undefined
+      ? overrideTime
+      : (performance.now() - decisionStartMs) / 1000;
+
+  const drs = resolveDRS({
+    seed: currentParams.seed,
+    decision,
+    verdict: currentVerdict,
+    drsState,
+  });
+  drsState = drs.nextDrsState;
+  lastDrsOutcome = drs;
+
+  const res = scoreDecision(decision, elapsed, currentVerdict.truth, drs);
+  ballsJudged++;
+  if (res.correct) correctCount++;
+  totalPoints += res.points;
+  // No beep on the umpire's call: the crowd reacts to the decision instead
+
+  const totalBalls = matchSettings.overs * 6;
+  const matchCompleted = ballsJudged >= totalBalls;
+  if (mpActive && mpClient) {
+    mpClient.sendDecision(mpBallIndex, decision, elapsed);
+  } else {
+    void persistAfterBall(res.correct, res.points, elapsed, drs.overturned, matchCompleted);
+  }
+
+  const statusLabel = res.timedOut
+    ? 'TIME OUT (0 pts)'
+    : drs.overturned
+      ? `OVERTURNED BY DRS (${res.points} pts)`
+      : res.correct
+        ? `CORRECT (+${res.points} pts${res.reviewAdjust > 0 ? `, incl. +${res.reviewAdjust} review stood` : ''})`
+        : 'WRONG (0 pts)';
+
+  const zoneClass = (z: string) =>
+    z === 'in_line' || z === 'hitting' || z === 'full_toss'
+      ? 'drs-green'
+      : z === 'umpires_call'
+        ? 'drs-amber'
+        : 'drs-red';
+  const fmtZone = (z: string) => z.replace('_', ' ').toUpperCase();
+
+  const drsPanelsHtml = drs.reviewed
+    ? `
+      <div class="drs-panels">
+        <div class="drs-panel ${zoneClass(currentVerdict.pitching)}">
+          <div class="drs-panel-label">Pitching</div>
+          <div class="drs-panel-val">${fmtZone(currentVerdict.pitching)}</div>
+        </div>
+        <div class="drs-panel ${zoneClass(currentVerdict.impact)}">
+          <div class="drs-panel-label">Impact</div>
+          <div class="drs-panel-val">${fmtZone(currentVerdict.impact)}</div>
+        </div>
+        <div class="drs-panel ${zoneClass(currentVerdict.wickets)}">
+          <div class="drs-panel-label">Wickets</div>
+          <div class="drs-panel-val">${fmtZone(currentVerdict.wickets)}</div>
+        </div>
+      </div>
+      <div style="margin-top:4px;font-weight:800;font-size:16px;color:#b45309;">${drs.banner}</div>
+    `
+    : '';
+
+  lastResultHtml = `
+    <div class="result-card">
+      <div style="font-size:20px;font-weight:800;margin-bottom:6px;color:${res.correct ? '#15803d' : '#b91c1c'}">${statusLabel}</div>
+      <div style="font-size:14px;opacity:0.9;margin-bottom:6px;">${currentVerdict.reason}</div>
+      <div style="font-size:12px;opacity:0.75;">Decision time: ${elapsed.toFixed(2)}s</div>
+      ${movementHtml()}
+      ${drsPanelsHtml}
+    </div>
+  `;
+
+  const startReplayPhase = () => {
+    if (uiState !== 'drs_intro' && uiState !== 'deciding') return; // left the match meanwhile
+    uiState = 'replay';
+    renderHud();
+    scene.startReplay(currentVerdict!, () => {
+      audio.playResultStinger(res.correct);
+      if (mpActive) {
+        uiState = 'result';
+        startMpNextCountdown();
+        renderHud();
+      } else {
+        uiState = matchCompleted ? 'match_over' : 'result';
+        renderHud();
+      }
+    });
+  };
+
+  if (drs.reviewed) {
+    uiState = 'drs_intro';
+    renderHud();
+    setTimeout(startReplayPhase, 1200);
+  } else {
+    startReplayPhase();
+  }
+}
+
+let currentStats: DeliveryStats | null = null;
+let lastSpeedKmh: number | null = null;
+
+
+/** Speed + movement in degrees (shown once the decision has been made). */
+function movementHtml(): string {
+  if (!currentStats) return '';
+  const s = currentStats;
+  const air = s.fullToss ? `${s.airLabel} ${formatMovement(s.airDeg)} (full toss)` : `${s.airLabel} ${formatMovement(s.airDeg)}`;
+  const pitch = s.fullToss ? '' : ` · ${s.pitchLabel} ${formatMovement(s.pitchDeg)}`;
+  const kind = currentParams?.variation ? `${currentParams.variation} · ${currentParams.lengthLabel ?? ''} · ` : '';
+  return `<div class="delivery-stats">${kind}${s.speedKmh.toFixed(1)} km/h · ${air}${pitch}</div>`;
+}
+
+function rememberBall(params: DeliveryParams, sim: SimulationResult): void {
+  overBalls.push({
+    samples: sim.samples.filter((x) => x.t <= sim.impactTime + 1e-4),
+    label: `${params.variation ?? 'Ball'} · ${params.lengthLabel ?? ''}`,
+  });
+}
+
+const OVER_COLORS = ['#f8fafc', '#facc15', '#38bdf8', '#f472b6', '#4ade80', '#fb923c'];
+
+/** Bowler for the over about to start (null mid-over). */
+function upcomingOver(): { over: number; plan: OverPlan } | null {
+  if (ballsJudged >= matchSettings.overs * 6) return null;
+  if (ballInOver === 0) return { over: currentOver, plan: overPlan };
+  if (ballInOver >= 6) return { over: currentOver + 1, plan: planOver(hashSeed(matchSeed, currentOver + 1)) };
+  return null;
+}
+
+function overIntroHtml(): string {
+  const up = upcomingOver();
+  if (!up) return '';
+  const b = up.plan.bowler;
+  const hand = up.plan.batsmanHand === 'right' ? 'right-handed' : 'left-handed';
+  return `<div class="over-intro">
+    <div class="over-intro-k">Over ${up.over}</div>
+    <div class="over-intro-name">${b.name}</div>
+    <div class="over-intro-type">${bowlerTypeLabel(b)}</div>
+    <div class="over-intro-sub">${up.plan.initialSide} the wicket · to a ${hand} batsman</div>
+  </div>`;
+}
+
+function overBallText(): string {
+  return `${Math.max(0, currentOver - 1)}.${Math.max(0, Math.min(6, ballInOver))}`;
+}
+
+function renderHud(caption = ''): void {
+  scene.updateScoreboard(overBallText(), totalPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
+  const accuracy = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
+  const totalBalls = matchSettings.overs * 6;
+  const ballsRemaining = Math.max(0, totalBalls - ballsJudged);
+  const isPortrait = window.innerHeight > window.innerWidth;
+  const bowlerText = currentParams
+    ? `${currentParams.bowler.name}, ${bowlerTypeLabel(currentParams.bowler)}, ${currentParams.bowlingSide} the wicket`
+    : 'Ready at the crease';
+  const speedText = lastSpeedKmh !== null ? ` &nbsp;|&nbsp; <strong>Last ball:</strong> ${lastSpeedKmh.toFixed(1)} km/h` : '';
+
+  let centerHtml = '';
+  if (contextLost) {
+    centerHtml = `<div class="caption-banner">Restoring WebGL Context...</div>`;
+  } else if (uiState === 'ready' && !mpActive && upcomingOver()) {
+    centerHtml = overIntroHtml();
+  } else if (uiState === 'over_view') {
+    centerHtml = `<div class="over-legend"><div class="over-legend-t">Over ${currentOver} — all deliveries (actual path)</div>${overBalls
+      .map((b, i) => `<div><span class="dot" style="background:${OVER_COLORS[i % 6]}"></span>${i + 1}. ${b.label}</div>`)
+      .join('')}</div>`;
+  } else if (uiState === 'bowling' && sideSwitchNotice) {
+    centerHtml = `<div class="caption-banner" style="font-size:15px;">${sideSwitchNotice}</div>`;
+  } else if (uiState === 'appeal' && caption) {
+    centerHtml = `<div class="caption-banner">${caption}</div>`;
+  } else if (uiState === 'deciding') {
+    centerHtml = `
+      <div id="timer-ring" class="timer-ring">
+        <span id="timer-val">${DECISION_TIME_LIMIT.toFixed(1)}</span>
+      </div>
+    `;
+  } else if (uiState === 'drs_intro' && lastDrsOutcome) {
+    const who = lastDrsOutcome.reviewingTeam === 'batting' ? 'Batsman reviews' : 'Bowler reviews';
+    centerHtml = `<div class="caption-banner">📺 ${who} (T)</div>`;
+  } else if (uiState === 'replay') {
+    centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
+  } else if (uiState === 'result') {
+    centerHtml = lastResultHtml;
+  } else if (uiState === 'match_over') {
+    if (mpActive && mpStandings.length > 0) {
+      const rows = mpStandings
+        .map(
+          (p, idx) =>
+            `<div style="display:flex;justify-content:space-between;font-size:13px;padding:3px 0;">
+              <span>#${idx + 1} ${p.name}${p.disconnected ? ' (DC)' : ''}</span>
+              <strong>${p.points} pts (${p.ballsJudged ? Math.round((p.correct / p.ballsJudged) * 100) : 0}%)</strong>
+            </div>`
+        )
+        .join('');
+      centerHtml = `
+        <div class="result-card">
+          <div style="font-size:20px;font-weight:900;margin-bottom:8px;">Final Standings</div>
+          ${rows}
+        </div>
+      `;
+    } else {
+      const req = activeCareerAssignment?.requiredAccuracy;
+      const passMsg = req
+        ? accuracy >= req
+          ? `<div style="color:#15803d;font-weight:800;margin-top:6px;">Assignment Passed! (Required ${req}%)</div>`
+          : `<div style="color:#b91c1c;font-weight:800;margin-top:6px;">Assignment Failed (Required ${req}%)</div>`
+        : '';
+      centerHtml = `
+        <div class="result-card">
+          <div style="font-size:22px;font-weight:900;margin-bottom:6px;">Match Complete!</div>
+          <div>Total Points: <strong>${totalPoints}</strong></div>
+          <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
+          ${passMsg}
+        </div>
+      `;
+    }
+  }
+
+  let bottomHtml = '';
+  const overDone = ballInOver >= 6 && overBalls.length > 0;
+  const viewOverBtn =
+    !mpActive && overDone && (uiState === 'result' || uiState === 'match_over' || (uiState === 'ready' && ballInOver >= 6))
+      ? `<button id="btn-view-over" class="btn btn-secondary-pill">🎯 View over</button>`
+      : '';
+  if (uiState === 'over_view') {
+    bottomHtml = `<button id="btn-close-over" class="btn btn-primary">Close</button>`;
+  } else if (mpActive && uiState === 'result') {
+    bottomHtml = `<div class="bottom-actions"><button id="btn-mp-next" class="btn btn-primary" ${mpWaitingOthers ? 'disabled' : ''}>${mpNextLabel()}</button></div>`;
+  } else if (!mpActive && (uiState === 'ready' || uiState === 'result')) {
+    const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
+    bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
+  } else if (uiState === 'match_over') {
+    bottomHtml =
+      mpActive && mpIsPrivate && mpIsHost
+        ? `<div style="display:flex;gap:10px;margin:0 auto;"><button id="btn-rematch" class="btn btn-primary">Rematch</button><button id="btn-back-menu" class="btn btn-primary" style="background:#475569;">Menu</button></div>`
+        : `<div class="bottom-actions">${viewOverBtn}<button id="btn-back-menu" class="btn btn-primary">Main Menu</button></div>`;
+  } else if (uiState === 'deciding') {
+    bottomHtml = `
+      <div class="decision-row">
+        <button id="btn-out" class="btn btn-decide btn-out" aria-label="Out (Y)">
+          <span class="btn-ico">☝️</span><span class="btn-lbl">OUT</span><kbd>Y</kbd>
+        </button>
+        <button id="btn-not-out" class="btn btn-decide btn-not-out" aria-label="Not out (N)">
+          <span class="btn-ico">✋</span><span class="btn-lbl">NOT OUT</span><kbd>N</kbd>
+        </button>
+      </div>
+    `;
+  }
+
+  const hintHtml =
+    isPortrait && !portraitHintDismissed
+      ? `<div class="rotate-hint">Rotate for the best view <button id="btn-dismiss-hint" style="pointer-events:auto;background:none;border:none;color:#0369a1;font-weight:700;cursor:pointer;">✕</button></div>`
+      : '';
+
+  const canChangeCam = !mpActive && (uiState === 'ready' || uiState === 'result');
+  const mpBoardHtml = mpActive
+    ? `<div class="hud-pill" style="font-size:11px;min-width:130px;">
+        <div style="font-weight:800;margin-bottom:2px;">Leaderboard</div>
+        ${mpPlayers
+          .slice(0, 6)
+          .map((p, i) => `<div>${i + 1}. ${p.name}${p.disconnected ? ' (DC)' : ''}: <strong>${p.points}</strong></div>`)
+          .join('')}
+      </div>`
+    : '';
+  const camButtons = canChangeCam
+    ? `<div style="display:flex;gap:6px;margin-top:4px;pointer-events:auto;flex-wrap:wrap;">
+        ${(['fpv', 'broadcast', 'keeper', 'square_leg'] as CameraView[])
+          .map(
+            (v) =>
+              `<button data-cam="${v}" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.25);background:${scene.getCameraView() === v ? '#2563eb' : 'rgba(15,23,42,0.75)'};color:#fff;font-size:11px;cursor:pointer;">${v.replace('_', ' ')}</button>`
+          )
+          .join('')}
+      </div>`
+    : '';
+
+  hud.innerHTML = `
+    <div class="hud-top">
+      <div class="hud-pill">
+        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}${speedText}</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bat ${drsState.battingReviews}/1 · Bowl ${drsState.fieldingReviews}/1</div>
+        ${camButtons}
+      </div>
+      <div style="display:flex;gap:8px;align-items:flex-start;">
+        ${mpBoardHtml}
+        <button id="btn-home" class="hud-home" aria-label="Home" title="Home">🏠</button>
+        ${appSettings.showFps ? `<div class="hud-pill" id="fps-meter">${fpsText}</div>` : ''}
+      </div>
+    </div>
+    <div class="hud-center">
+      ${hintHtml}
+      ${centerHtml}
+    </div>
+    <div class="hud-bottom">${bottomHtml}</div>
+  `;
+
+  document.getElementById('btn-bowl')?.addEventListener('click', bowlNextBall);
+  document.getElementById('btn-mp-next')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playUiClick();
+    mpReadyNext();
+  });
+  document.getElementById('btn-view-over')?.addEventListener('click', () => {
+    overViewReturn = uiState;
+    uiState = 'over_view';
+    scene.showOverSummary(overBalls.map((b, i) => ({ samples: b.samples, color: OVER_COLORS[i % 6], label: String(i + 1) })));
+    renderHud();
+  });
+  document.getElementById('btn-close-over')?.addEventListener('click', () => {
+    uiState = overViewReturn;
+    scene.clearOverSummary();
+    renderHud();
+  });
+  document.getElementById('btn-rematch')?.addEventListener('click', () => mpClient?.rematch());
+  document.getElementById('btn-back-menu')?.addEventListener('click', leaveMatch);
+  document.getElementById('btn-home')?.addEventListener('click', goHome);
+  document.getElementById('btn-out')?.addEventListener('click', () => submitDecision('OUT'));
+  document.getElementById('btn-not-out')?.addEventListener('click', () => submitDecision('NOT_OUT'));
+  document.querySelectorAll('[data-cam]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const v = el.getAttribute('data-cam') as CameraView;
+      scene.setCameraView(v);
+      renderHud();
+    });
+  });
+  document.getElementById('btn-dismiss-hint')?.addEventListener('click', () => {
+    portraitHintDismissed = true;
+    renderHud();
+  });
+}
+
+// Re-layout the HUD when the orientation flips (portrait hint, stacked buttons)
+let lastPortrait = window.innerHeight > window.innerWidth;
+window.addEventListener('resize', () => {
+  const portrait = window.innerHeight > window.innerWidth;
+  if (portrait !== lastPortrait && uiState !== 'appeal') {
+    lastPortrait = portrait;
+    renderHud();
+  }
+});
+
+if (import.meta.env.DEV) {
+  (window as unknown as { __howzat: unknown }).__howzat = { scene, getState: () => uiState };
+}
+
+window.addEventListener('keydown', (e) => {
+  if (uiState !== 'deciding') return;
+  const k = e.key.toLowerCase();
+  if (k === 'y') submitDecision('OUT');
+  else if (k === 'n') submitDecision('NOT_OUT');
+});
+
+renderHud();
+
+void NativeBridge.init({
+  onBackButton: () => {
+    if (menu.isVisible()) {
+      if (!menu.handleBack()) {
+        if (confirm('Exit HOWZAT!?')) {
+          void NativeBridge.exitApp();
+        }
+      }
+      return;
+    }
+    scene.setPaused(true);
+    audio.suspend();
+    const t0 = performance.now();
+    if (confirm('Pause / Quit match?')) {
+      scene.setPaused(false);
+      audio.resume();
+      leaveMatch();
+    } else {
+      decisionStartMs += performance.now() - t0;
+      scene.setPaused(false);
+      audio.resume();
+    }
+  },
+  onPause: () => {
+    scene.setPaused(true);
+    audio.suspend();
+    if (activeCareerAssignment && menu.getUser()) {
+      const save = menu.getCareerSave();
+      if (save) void ApiClient.saveCareer(save);
+    }
+  },
+  onResume: () => {
+    scene.setPaused(false);
+    audio.resume();
+  },
+});

@@ -1,0 +1,2040 @@
+// src/server/index.ts
+import compression from "compression";
+import cookieParser from "cookie-parser";
+import express from "express";
+import http from "http";
+import path from "path";
+
+// src/server/auth.ts
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
+import jwt from "jsonwebtoken";
+
+// src/server/db.ts
+import { Firestore } from "@google-cloud/firestore";
+
+// src/shared/career.ts
+function createInitialCareerSave() {
+  return {
+    tierIndex: 0,
+    assignmentIndex: 0,
+    umpireRating: 1e3,
+    completedAssignments: [],
+    unlockedVenues: ["Oakfield Oval"],
+    activeMatch: null
+  };
+}
+
+// src/server/db.ts
+function createEmptyStats() {
+  return {
+    matches: 0,
+    ballsJudged: 0,
+    correctCount: 0,
+    outTotal: 0,
+    outCorrect: 0,
+    notOutTotal: 0,
+    notOutCorrect: 0,
+    totalDecisionTime: 0,
+    totalPoints: 0,
+    bestPoints: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    overturnedByDrs: 0,
+    byPitch: {},
+    byCondition: {}
+  };
+}
+var InMemoryDb = class {
+  users = /* @__PURE__ */ new Map();
+  careers = /* @__PURE__ */ new Map();
+  stats = /* @__PURE__ */ new Map();
+  matches = /* @__PURE__ */ new Map();
+  async getUserByEmail(email) {
+    const lower = email.toLowerCase();
+    for (const u of this.users.values()) {
+      if (u.email.toLowerCase() === lower) return u;
+    }
+    return null;
+  }
+  async getUserById(id) {
+    return this.users.get(id) ?? null;
+  }
+  async createUser(user) {
+    this.users.set(user.id, user);
+  }
+  async getCareer(userId) {
+    return this.careers.get(userId) ?? createInitialCareerSave();
+  }
+  async saveCareer(userId, state) {
+    this.careers.set(userId, state);
+  }
+  async getStats(userId) {
+    return this.stats.get(userId) ?? createEmptyStats();
+  }
+  async saveStats(userId, stats) {
+    this.stats.set(userId, stats);
+  }
+  async saveMatchRecord(matchId, data) {
+    this.matches.set(matchId, data);
+  }
+};
+var FirestoreDb = class {
+  fs;
+  constructor(fs) {
+    this.fs = fs;
+  }
+  async getUserByEmail(email) {
+    const snap = await this.fs.collection("users").where("email", "==", email.toLowerCase()).limit(1).get();
+    if (snap.empty) return null;
+    return snap.docs[0].data();
+  }
+  async getUserById(id) {
+    const doc = await this.fs.collection("users").doc(id).get();
+    return doc.exists ? doc.data() : null;
+  }
+  async createUser(user) {
+    await this.fs.collection("users").doc(user.id).set({
+      ...user,
+      email: user.email.toLowerCase()
+    });
+  }
+  async getCareer(userId) {
+    const doc = await this.fs.collection("careerSaves").doc(userId).get();
+    return doc.exists ? doc.data() : createInitialCareerSave();
+  }
+  async saveCareer(userId, state) {
+    await this.fs.collection("careerSaves").doc(userId).set(state);
+  }
+  async getStats(userId) {
+    const doc = await this.fs.collection("stats").doc(userId).get();
+    return doc.exists ? doc.data() : createEmptyStats();
+  }
+  async saveStats(userId, stats) {
+    await this.fs.collection("stats").doc(userId).set(stats);
+  }
+  async saveMatchRecord(matchId, data) {
+    await this.fs.collection("matches").doc(matchId).set(data);
+  }
+};
+var dbInstance = null;
+function getDb() {
+  if (dbInstance) return dbInstance;
+  const useFirestore = Boolean(process.env.FIRESTORE_EMULATOR_HOST) || Boolean(process.env.GOOGLE_CLOUD_PROJECT) || Boolean(process.env.K_SERVICE);
+  if (useFirestore) {
+    console.log("[DB] Using Google Cloud Firestore");
+    dbInstance = new FirestoreDb(new Firestore());
+  } else {
+    console.log("[DB] Using in-memory adapter (local dev)");
+    dbInstance = new InMemoryDb();
+  }
+  return dbInstance;
+}
+
+// src/server/auth.ts
+var COOKIE_NAME = "howzat_token";
+var JWT_EXPIRES_SEC = 7 * 24 * 60 * 60;
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (secret && secret.length >= 16) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("JWT_SECRET must be set in production");
+  }
+  return "dev-only-insecure-secret-change-in-prod";
+}
+function signToken(payload) {
+  return jwt.sign(payload, getJwtSecret(), { expiresIn: JWT_EXPIRES_SEC });
+}
+function verifyToken(token) {
+  try {
+    return jwt.verify(token, getJwtSecret());
+  } catch {
+    return null;
+  }
+}
+function setAuthCookie(res, token) {
+  res.cookie(COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: JWT_EXPIRES_SEC * 1e3,
+    path: "/"
+  });
+}
+function clearAuthCookie(res) {
+  res.clearCookie(COOKIE_NAME, { path: "/" });
+}
+function extractBearerToken(authHeader) {
+  if (!authHeader) return null;
+  const parts = authHeader.split(" ");
+  if (parts.length === 2 && parts[0].toLowerCase() === "bearer" && parts[1]) {
+    return parts[1].trim();
+  }
+  return null;
+}
+function requireAuth(req, res, next) {
+  const token = req.cookies?.[COOKIE_NAME] || extractBearerToken(req.headers.authorization);
+  if (!token) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const payload = verifyToken(token);
+  if (!payload) {
+    res.status(401).json({ error: "Invalid or expired session" });
+    return;
+  }
+  req.user = payload;
+  next();
+}
+var loginAttempts = /* @__PURE__ */ new Map();
+function loginRateLimiter(req, res, next) {
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + 6e4 });
+    next();
+    return;
+  }
+  if (entry.count >= 10) {
+    res.status(429).json({ error: "Too many login attempts. Please try again in a minute." });
+    return;
+  }
+  entry.count++;
+  next();
+}
+async function ensureSeedUser() {
+  const email = process.env.SEED_USER_EMAIL;
+  const password = process.env.SEED_USER_PASSWORD;
+  if (!email || !password) {
+    console.log("[Seed] SEED_USER_EMAIL or SEED_USER_PASSWORD not set; skipping seed");
+    return;
+  }
+  const db = getDb();
+  const existing = await db.getUserByEmail(email);
+  if (existing) {
+    console.log(`[Seed] User ${email} already exists`);
+    return;
+  }
+  const passwordHash = await bcrypt.hash(password, 10);
+  await db.createUser({
+    id: crypto.randomUUID(),
+    email: email.toLowerCase(),
+    passwordHash,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  console.log(`[Seed] Created seeded user ${email}`);
+}
+
+// src/server/routes/auth.ts
+import bcrypt2 from "bcryptjs";
+import crypto2 from "crypto";
+import { Router } from "express";
+var authRouter = Router();
+var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+authRouter.post("/signup", async (req, res) => {
+  try {
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
+    const password = String(req.body?.password ?? "");
+    if (!EMAIL_RE.test(email)) {
+      res.status(400).json({ error: "Please enter a valid email address." });
+      return;
+    }
+    if (password.length < 8 || !/\d/.test(password)) {
+      res.status(400).json({ error: "Password must be at least 8 characters and include a number." });
+      return;
+    }
+    const db = getDb();
+    const existing = await db.getUserByEmail(email);
+    if (existing) {
+      res.status(409).json({ error: "Unable to create account with those details." });
+      return;
+    }
+    const passwordHash = await bcrypt2.hash(password, 10);
+    const userId = crypto2.randomUUID();
+    await db.createUser({
+      id: userId,
+      email,
+      passwordHash,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    const token = signToken({ userId, email });
+    setAuthCookie(res, token);
+    res.status(201).json({ user: { id: userId, email }, token });
+  } catch (err) {
+    console.error("[Auth] Signup error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+authRouter.post("/login", loginRateLimiter, async (req, res) => {
+  try {
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
+    const password = String(req.body?.password ?? "");
+    const db = getDb();
+    const user = await db.getUserByEmail(email);
+    if (!user) {
+      res.status(401).json({ error: "Invalid email or password." });
+      return;
+    }
+    const ok = await bcrypt2.compare(password, user.passwordHash);
+    if (!ok) {
+      res.status(401).json({ error: "Invalid email or password." });
+      return;
+    }
+    const token = signToken({ userId: user.id, email: user.email });
+    setAuthCookie(res, token);
+    res.json({ user: { id: user.id, email: user.email }, token });
+  } catch (err) {
+    console.error("[Auth] Login error:", err);
+    res.status(500).json({ error: "Server error" });
+  }
+});
+authRouter.post("/logout", (_req, res) => {
+  clearAuthCookie(res);
+  res.json({ ok: true });
+});
+authRouter.get("/me", requireAuth, (req, res) => {
+  res.json({ user: { id: req.user.userId, email: req.user.email } });
+});
+
+// src/server/routes/career.ts
+import { Router as Router2 } from "express";
+var careerRouter = Router2();
+careerRouter.get("/", requireAuth, async (req, res) => {
+  try {
+    const db = getDb();
+    const state = await db.getCareer(req.user.userId);
+    res.json(state);
+  } catch (err) {
+    console.error("[Career] GET error:", err);
+    res.status(500).json({ error: "Failed to load career" });
+  }
+});
+careerRouter.put("/", requireAuth, async (req, res) => {
+  try {
+    const body = req.body;
+    if (typeof body?.tierIndex !== "number" || typeof body?.umpireRating !== "number") {
+      res.status(400).json({ error: "Invalid career payload" });
+      return;
+    }
+    const db = getDb();
+    await db.saveCareer(req.user.userId, body);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("[Career] PUT error:", err);
+    res.status(500).json({ error: "Failed to save career" });
+  }
+});
+
+// src/server/routes/stats.ts
+import { Router as Router3 } from "express";
+var statsRouter = Router3();
+statsRouter.get("/", requireAuth, async (req, res) => {
+  try {
+    const db = getDb();
+    const stats = await db.getStats(req.user.userId);
+    res.json(stats);
+  } catch (err) {
+    console.error("[Stats] GET error:", err);
+    res.status(500).json({ error: "Failed to load stats" });
+  }
+});
+statsRouter.post("/ball", requireAuth, async (req, res) => {
+  try {
+    const {
+      correct,
+      points,
+      decisionTime,
+      truth,
+      overturned,
+      pitch,
+      conditions,
+      matchCompleted,
+      matchPoints
+    } = req.body ?? {};
+    const db = getDb();
+    const s = await db.getStats(req.user.userId);
+    s.ballsJudged += 1;
+    if (correct) {
+      s.correctCount += 1;
+      s.currentStreak += 1;
+      if (s.currentStreak > s.bestStreak) s.bestStreak = s.currentStreak;
+    } else {
+      s.currentStreak = 0;
+    }
+    if (truth === "OUT") {
+      s.outTotal += 1;
+      if (correct) s.outCorrect += 1;
+    } else if (truth === "NOT_OUT") {
+      s.notOutTotal += 1;
+      if (correct) s.notOutCorrect += 1;
+    }
+    if (typeof decisionTime === "number" && decisionTime >= 0) {
+      s.totalDecisionTime += decisionTime;
+    }
+    if (typeof points === "number") {
+      s.totalPoints += points;
+    }
+    if (overturned) {
+      s.overturnedByDrs += 1;
+    }
+    if (typeof pitch === "string") {
+      const p = s.byPitch[pitch] ?? { total: 0, correct: 0 };
+      p.total += 1;
+      if (correct) p.correct += 1;
+      s.byPitch[pitch] = p;
+    }
+    if (typeof conditions === "string") {
+      const c = s.byCondition[conditions] ?? { total: 0, correct: 0 };
+      c.total += 1;
+      if (correct) c.correct += 1;
+      s.byCondition[conditions] = c;
+    }
+    if (matchCompleted) {
+      s.matches += 1;
+      if (typeof matchPoints === "number" && matchPoints > s.bestPoints) {
+        s.bestPoints = matchPoints;
+      }
+    }
+    await db.saveStats(req.user.userId, s);
+    res.json(s);
+  } catch (err) {
+    console.error("[Stats] POST error:", err);
+    res.status(500).json({ error: "Failed to update stats" });
+  }
+});
+
+// src/server/ws/MultiplayerServer.ts
+import crypto3 from "crypto";
+import { WebSocket, WebSocketServer } from "ws";
+
+// src/shared/constants.ts
+var PITCH_LENGTH = 20.12;
+var STUMP_HEIGHT = 0.711;
+var STUMP_WIDTH = 0.2286;
+var HALF_STUMP_WIDTH = STUMP_WIDTH / 2;
+var BALL_DIAMETER = 0.072;
+var BALL_RADIUS = BALL_DIAMETER / 2;
+var BALL_MASS = 0.16;
+var GRAVITY = 9.81;
+var AIR_DENSITY = 1.225;
+var DRAG_COEFF = 0.47;
+var BALL_CROSS_AREA = Math.PI * BALL_RADIUS * BALL_RADIUS;
+var PHYSICS_HZ = 240;
+var PHYSICS_DT = 1 / PHYSICS_HZ;
+var DECISION_TIME_LIMIT = 5;
+var FAST_DECISION_THRESHOLD = 3;
+var BALL_DEAD_SPEED_THRESHOLD = 1.6;
+var BALL_DEAD_MIN_DELAY = 0.6;
+var BALL_DEAD_MAX_DELAY = 1;
+var UMPIRE_Z = PITCH_LENGTH + 1.1;
+
+// src/shared/prng.ts
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function randRange(rng, min, max) {
+  return min + rng() * (max - min);
+}
+function randInt(rng, min, maxInclusive) {
+  return Math.floor(rng() * (maxInclusive - min + 1)) + min;
+}
+function randBool(rng, prob = 0.5) {
+  return rng() < prob;
+}
+function pick(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
+}
+function hashSeed(baseSeed, ...parts) {
+  let h = baseSeed >>> 0;
+  for (const p of parts) {
+    h ^= p >>> 0;
+    h = Math.imul(h, 2246822507) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 3266489909) >>> 0;
+    h ^= h >>> 16;
+  }
+  return h >>> 0;
+}
+
+// src/shared/drs.ts
+function createInitialDrsState() {
+  return { battingReviews: 1, fieldingReviews: 1 };
+}
+function isObviousCase(verdict) {
+  if (verdict.truth === "UMPIRES_CALL") return false;
+  if (verdict.batFirst || verdict.batAfterPad) {
+    return verdict.batFirst && verdict.minMargin >= BALL_DIAMETER;
+  }
+  return verdict.minMargin >= BALL_DIAMETER;
+}
+function resolveDRS(input) {
+  const { seed, decision, verdict, drsState } = input;
+  const nextDrsState = { ...drsState };
+  if (decision === null) {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (isObviousCase(verdict)) {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  const rng = mulberry32(hashSeed(seed, decision === "OUT" ? 101 : 202));
+  if (decision === "OUT") {
+    if (drsState.battingReviews <= 0 || rng() >= 0.35) {
+      return {
+        reviewed: false,
+        reviewingTeam: null,
+        banner: null,
+        overturned: false,
+        nextDrsState
+      };
+    }
+    if (verdict.truth === "UMPIRES_CALL") {
+      nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
+      return {
+        reviewed: true,
+        reviewingTeam: "batting",
+        banner: "Umpire's call",
+        overturned: false,
+        nextDrsState
+      };
+    }
+    if (verdict.truth === "NOT_OUT") {
+      return {
+        reviewed: true,
+        reviewingTeam: "batting",
+        banner: "Decision overturned",
+        overturned: true,
+        nextDrsState
+      };
+    }
+    nextDrsState.battingReviews = Math.max(0, nextDrsState.battingReviews - 1);
+    return {
+      reviewed: true,
+      reviewingTeam: "batting",
+      banner: "Decision stands",
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (drsState.fieldingReviews <= 0 || rng() >= 0.4) {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (verdict.truth === "UMPIRES_CALL") {
+    nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+    return {
+      reviewed: true,
+      reviewingTeam: "fielding",
+      banner: "Umpire's call",
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (verdict.truth === "OUT") {
+    return {
+      reviewed: true,
+      reviewingTeam: "fielding",
+      banner: "Decision overturned",
+      overturned: true,
+      nextDrsState
+    };
+  }
+  nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+  return {
+    reviewed: true,
+    reviewingTeam: "fielding",
+    banner: "Decision stands",
+    overturned: false,
+    nextDrsState
+  };
+}
+
+// src/shared/bowling.ts
+var V = (v) => ({
+  special: true,
+  speedMult: 1,
+  turnMult: 1,
+  driftMult: 1,
+  swingMult: 1,
+  seamMult: 1,
+  bounceDelta: 0,
+  paceRetentionDelta: 0,
+  ...v
+});
+var STOCK = {
+  offBreak: V({ key: "off_break", name: "Off-break", special: false }),
+  leftArmBreak: V({ key: "stock_turn", name: "Stock (turns away)", special: false }),
+  legBreak: V({ key: "leg_break", name: "Leg-break", special: false }),
+  chinaman: V({ key: "chinaman", name: "Chinaman", special: false }),
+  seam: V({ key: "stock", name: "Stock ball", special: false })
+};
+var SPECIALS = {
+  off_spin_right: [
+    V({ key: "doosra", name: "Doosra", turnMult: -0.85, driftMult: -0.6 }),
+    V({ key: "top_spinner", name: "Top-spinner", turnMult: 0.12, driftMult: 0.3, bounceDelta: 0.07, speedMult: 0.97 }),
+    V({ key: "arm_ball", name: "Arm ball", turnMult: 0.05, driftMult: -1.4, speedMult: 1.08, bounceDelta: -0.04, paceRetentionDelta: 0.04 }),
+    V({ key: "carrom_ball", name: "Carrom ball", turnMult: -0.7, driftMult: 0.2, speedMult: 1.04 })
+  ],
+  off_spin_left: [
+    V({ key: "arm_ball", name: "Arm ball", turnMult: 0.05, driftMult: -1.4, speedMult: 1.08, bounceDelta: -0.04, paceRetentionDelta: 0.04 }),
+    V({ key: "top_spinner", name: "Top-spinner", turnMult: 0.12, driftMult: 0.3, bounceDelta: 0.07, speedMult: 0.97 }),
+    V({ key: "quicker_one", name: "Quicker one", turnMult: 0.4, speedMult: 1.12, bounceDelta: -0.03, paceRetentionDelta: 0.04 })
+  ],
+  leg_spin_right: [
+    V({ key: "googly", name: "Googly", turnMult: -0.9, driftMult: -0.5 }),
+    V({ key: "top_spinner", name: "Top-spinner", turnMult: 0.12, driftMult: 0.2, bounceDelta: 0.08, speedMult: 0.97 }),
+    V({ key: "flipper", name: "Flipper", turnMult: 0.1, driftMult: 0, speedMult: 1.1, bounceDelta: -0.1, paceRetentionDelta: 0.06 }),
+    V({ key: "slider", name: "Slider", turnMult: 0.15, driftMult: 0.4, speedMult: 1.06, bounceDelta: -0.05, paceRetentionDelta: 0.04 })
+  ],
+  leg_spin_left: [
+    V({ key: "wrong_un", name: "Wrong'un", turnMult: -0.9, driftMult: -0.5 }),
+    V({ key: "top_spinner", name: "Top-spinner", turnMult: 0.12, driftMult: 0.2, bounceDelta: 0.08, speedMult: 0.97 }),
+    V({ key: "flipper", name: "Flipper", turnMult: 0.1, driftMult: 0, speedMult: 1.1, bounceDelta: -0.1, paceRetentionDelta: 0.06 })
+  ],
+  pace: [
+    V({ key: "inswinging_yorker", name: "Inswinging yorker", swingMult: 1.2, swingDir: 1, length: "yorker", speedMult: 1.02 }),
+    V({ key: "off_cutter", name: "Off-cutter", speedMult: 0.88, swingMult: 0.3, seamMult: 1.8, seamDir: 1 }),
+    V({ key: "leg_cutter", name: "Leg-cutter", speedMult: 0.88, swingMult: 0.3, seamMult: 1.8, seamDir: -1 }),
+    V({ key: "slower_ball", name: "Slower ball", speedMult: 0.8, swingMult: 0.5, seamMult: 0.6, bounceDelta: -0.03 }),
+    V({ key: "reverse_swing", name: "Reverse swing", swingMult: 1.3, lateSwing: 0.8, swingDir: 1 })
+  ]
+};
+function pickVariation(b, rng, difficulty) {
+  const specialChance = difficulty === "easy" ? 0.12 : 0.2;
+  const special = rng() < specialChance;
+  let stock;
+  let specials;
+  if (b.style === "off_spin") {
+    stock = b.arm === "right" ? STOCK.offBreak : STOCK.leftArmBreak;
+    specials = SPECIALS[b.arm === "right" ? "off_spin_right" : "off_spin_left"];
+  } else if (b.style === "leg_spin") {
+    stock = b.arm === "right" ? STOCK.legBreak : STOCK.chinaman;
+    specials = SPECIALS[b.arm === "right" ? "leg_spin_right" : "leg_spin_left"];
+  } else {
+    stock = STOCK.seam;
+    specials = SPECIALS.pace;
+  }
+  if (!special) return stock;
+  return specials[Math.floor(rng() * specials.length) % specials.length];
+}
+function intoBatsmanSign(hand) {
+  return hand === "right" ? 1 : -1;
+}
+var LENGTH_LABEL = {
+  yorker: "Yorker",
+  full: "Full",
+  good: "Good length",
+  back_of_length: "Back of a length",
+  short: "Short"
+};
+function lengthRange(key, spinner) {
+  if (spinner) {
+    switch (key) {
+      case "yorker":
+        return [1.55, 1.9];
+      case "full":
+        return [1.9, 3];
+      case "good":
+        return [3, 4.6];
+      case "back_of_length":
+      case "short":
+        return [4.6, 6.2];
+    }
+  }
+  switch (key) {
+    case "yorker":
+      return [1.55, 1.95];
+    case "full":
+      return [1.95, 3.4];
+    case "good":
+      return [3.4, 6];
+    case "back_of_length":
+      return [6, 7.6];
+    case "short":
+      return [7.6, 9.2];
+  }
+}
+function pickLength(spinner, rng, difficulty) {
+  const r = rng();
+  if (difficulty === "easy") return r < 0.35 ? "full" : r < 0.85 ? "good" : "back_of_length";
+  if (spinner) return r < 0.06 ? "yorker" : r < 0.36 ? "full" : r < 0.82 ? "good" : "back_of_length";
+  return r < 0.08 ? "yorker" : r < 0.3 ? "full" : r < 0.68 ? "good" : r < 0.9 ? "back_of_length" : "short";
+}
+
+// src/shared/lbw.ts
+function toLegSignedX(x, hand) {
+  return hand === "right" ? x : -x;
+}
+function classifyPitching(bounceX, hand) {
+  if (bounceX === null) {
+    return { zone: "full_toss", margin: 1 };
+  }
+  const legX = toLegSignedX(bounceX, hand);
+  if (legX > HALF_STUMP_WIDTH) {
+    return { zone: "outside_leg", margin: legX - HALF_STUMP_WIDTH };
+  }
+  if (legX < -HALF_STUMP_WIDTH) {
+    return { zone: "outside_off", margin: -HALF_STUMP_WIDTH - legX };
+  }
+  const margin = Math.min(HALF_STUMP_WIDTH - Math.abs(legX));
+  return { zone: "in_line", margin };
+}
+function classifyImpact(impactX, hand, shotOffered) {
+  const legX = toLegSignedX(impactX, hand);
+  if (legX >= HALF_STUMP_WIDTH + BALL_RADIUS) {
+    return { zone: "outside_leg", margin: legX - (HALF_STUMP_WIDTH + BALL_RADIUS) };
+  }
+  if (legX > HALF_STUMP_WIDTH) {
+    const margin2 = Math.min(legX - HALF_STUMP_WIDTH, HALF_STUMP_WIDTH + BALL_RADIUS - legX);
+    return { zone: "umpires_call", margin: margin2 };
+  }
+  if (legX < -HALF_STUMP_WIDTH) {
+    const offDist = -legX - HALF_STUMP_WIDTH;
+    if (offDist >= BALL_RADIUS) {
+      return { zone: "outside_off", margin: offDist - BALL_RADIUS };
+    }
+    if (shotOffered) {
+      const margin2 = Math.min(offDist, BALL_RADIUS - offDist);
+      return { zone: "umpires_call", margin: margin2 };
+    }
+    return { zone: "outside_off", margin: offDist };
+  }
+  const margin = HALF_STUMP_WIDTH - Math.abs(legX);
+  return { zone: "in_line", margin };
+}
+function classifyWickets(stumpsX, stumpsY) {
+  const absX = Math.abs(stumpsX);
+  const inX = absX <= HALF_STUMP_WIDTH;
+  const inY = stumpsY >= 0 && stumpsY <= STUMP_HEIGHT;
+  if (inX && inY) {
+    const marginX = HALF_STUMP_WIDTH - absX;
+    const marginY = Math.min(stumpsY, STUMP_HEIGHT - stumpsY);
+    return { zone: "hitting", margin: Math.min(marginX, marginY) };
+  }
+  const dx = Math.max(0, absX - HALF_STUMP_WIDTH);
+  const dy = stumpsY < 0 ? -stumpsY : Math.max(0, stumpsY - STUMP_HEIGHT);
+  const dist = Math.hypot(dx, dy);
+  if (dist < BALL_RADIUS) {
+    return { zone: "umpires_call", margin: Math.min(dist, BALL_RADIUS - dist) };
+  }
+  return { zone: "missing", margin: dist - BALL_RADIUS };
+}
+function evaluateLBW(sim, params) {
+  const shotOffered = params.shot !== "no_shot";
+  const pitchRes = classifyPitching(sim.bouncePos ? sim.bouncePos.x : null, params.batsmanHand);
+  const impactRes = classifyImpact(sim.impactPos.x, params.batsmanHand, shotOffered);
+  const wicketRes = classifyWickets(sim.stumpsPos.x, sim.stumpsPos.y);
+  const minMargin = Math.min(pitchRes.margin, impactRes.margin, wicketRes.margin);
+  if (sim.batFirst) {
+    return {
+      truth: "NOT_OUT",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: true,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: "NOT OUT \u2014 bat before pad (inside edge)",
+      minMargin
+    };
+  }
+  if (pitchRes.zone === "outside_leg") {
+    return {
+      truth: "NOT_OUT",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: false,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: "NOT OUT \u2014 pitched outside leg",
+      minMargin
+    };
+  }
+  if (impactRes.zone === "outside_leg") {
+    return {
+      truth: "NOT_OUT",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: false,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: "NOT OUT \u2014 impact outside leg",
+      minMargin
+    };
+  }
+  if (impactRes.zone === "outside_off" && shotOffered) {
+    return {
+      truth: "NOT_OUT",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: false,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: "NOT OUT \u2014 impact outside off (shot offered)",
+      minMargin
+    };
+  }
+  if (wicketRes.zone === "missing") {
+    return {
+      truth: "NOT_OUT",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: false,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: "NOT OUT \u2014 missing the stumps",
+      minMargin
+    };
+  }
+  if (impactRes.zone === "umpires_call" || wicketRes.zone === "umpires_call") {
+    const ucPart = impactRes.zone === "umpires_call" && wicketRes.zone === "umpires_call" ? "impact & wickets" : impactRes.zone === "umpires_call" ? "impact" : "wickets";
+    return {
+      truth: "UMPIRES_CALL",
+      pitching: pitchRes.zone,
+      impact: impactRes.zone,
+      wickets: wicketRes.zone,
+      batFirst: false,
+      batAfterPad: sim.batAfterPad,
+      shotOffered,
+      reason: `UMPIRE'S CALL \u2014 marginal on ${ucPart}`,
+      minMargin
+    };
+  }
+  const pitchText = pitchRes.zone === "full_toss" ? "full toss" : pitchRes.zone === "outside_off" ? "pitched outside off" : "pitched in line";
+  const impactText = impactRes.zone === "outside_off" && !shotOffered ? "impact outside off (no shot offered)" : "impact in line";
+  const reason = `OUT \u2014 ${pitchText}, ${impactText}, hitting stumps`;
+  return {
+    truth: "OUT",
+    pitching: pitchRes.zone,
+    impact: impactRes.zone,
+    wickets: wicketRes.zone,
+    batFirst: false,
+    batAfterPad: sim.batAfterPad,
+    shotOffered,
+    reason,
+    minMargin
+  };
+}
+
+// src/shared/physics.ts
+function cloneVec3(v) {
+  return { x: v.x, y: v.y, z: v.z };
+}
+function stepAirDrag(vel, dt) {
+  const speed = Math.hypot(vel.x, vel.y, vel.z);
+  if (speed < 1e-6) return { ax: 0, ay: -GRAVITY, az: 0 };
+  const dragMag = 0.5 * AIR_DENSITY * DRAG_COEFF * BALL_CROSS_AREA * speed / BALL_MASS;
+  void dt;
+  return {
+    ax: -dragMag * vel.x,
+    ay: -GRAVITY - dragMag * vel.y,
+    az: -dragMag * vel.z
+  };
+}
+function simulateDelivery(params) {
+  const samples = [];
+  const pos = cloneVec3(params.releasePos);
+  const vel = cloneVec3(params.releaseVel);
+  let t = 0;
+  let bounced = false;
+  let bouncePos = null;
+  let bounceTime = null;
+  let impacted = false;
+  let impactPos = cloneVec3(params.padTarget);
+  let impactTime = 0;
+  let preImpactVel = cloneVec3(vel);
+  let edgeApplied = false;
+  let ballDeadTime = 0;
+  let deadRecorded = false;
+  const maxSimTime = 5;
+  const maxSteps = Math.ceil(maxSimTime / PHYSICS_DT);
+  samples.push({ t, pos: cloneVec3(pos), vel: cloneVec3(vel) });
+  for (let step = 0; step < maxSteps; step++) {
+    const prevPos = cloneVec3(pos);
+    const prevT = t;
+    if (!edgeApplied && params.hasEdge && params.batFirst && pos.z <= params.padTarget.z + 0.35) {
+      vel.x += params.edgeDeflection.x;
+      vel.y += params.edgeDeflection.y;
+      vel.z += params.edgeDeflection.z;
+      edgeApplied = true;
+    }
+    const drag = stepAirDrag(vel, PHYSICS_DT);
+    let ax = drag.ax;
+    const ay = drag.ay;
+    const az = drag.az;
+    if (!impacted && !bounced) {
+      const prog = Math.min(1, Math.max(0, (params.releasePos.z - pos.z) / Math.max(1, params.releasePos.z - params.padTarget.z)));
+      const swingMult = 0.4 + 1.2 * prog * prog * (1 + params.lateSwingFactor);
+      const driftMult = 0.5 + 1 * prog * prog;
+      ax += params.swingAccel * swingMult + params.driftAccel * driftMult;
+    }
+    vel.x += ax * PHYSICS_DT;
+    vel.y += ay * PHYSICS_DT;
+    vel.z += az * PHYSICS_DT;
+    pos.x += vel.x * PHYSICS_DT;
+    pos.y += vel.y * PHYSICS_DT;
+    pos.z += vel.z * PHYSICS_DT;
+    t += PHYSICS_DT;
+    if (pos.y <= BALL_RADIUS) {
+      pos.y = BALL_RADIUS;
+      if (vel.y < 0) {
+        if (!bounced && !impacted && pos.z > 0.2 && pos.z < PITCH_LENGTH) {
+          bounced = true;
+          bouncePos = cloneVec3(pos);
+          bounceTime = t;
+          vel.y = Math.abs(vel.y) * params.restitution;
+          vel.z *= params.paceRetention;
+          vel.x = vel.x * params.paceRetention + params.seamDeviation + params.spinDeviation;
+        } else {
+          vel.y = Math.abs(vel.y) * 0.45;
+          vel.x *= 0.85;
+          vel.z *= 0.85;
+        }
+      }
+      if (impacted) {
+        vel.x *= 1 - 2.8 * PHYSICS_DT;
+        vel.z *= 1 - 2.8 * PHYSICS_DT;
+      }
+    }
+    if (!impacted && pos.z <= params.padTarget.z) {
+      const denom = prevPos.z - pos.z;
+      const alpha = denom > 1e-6 ? (prevPos.z - params.padTarget.z) / denom : 1;
+      impactTime = prevT + alpha * PHYSICS_DT;
+      impactPos = {
+        x: prevPos.x + alpha * (pos.x - prevPos.x),
+        y: Math.max(BALL_RADIUS, prevPos.y + alpha * (pos.y - prevPos.y)),
+        z: params.padTarget.z
+      };
+      preImpactVel = cloneVec3(vel);
+      impacted = true;
+      const deflectSign = impactPos.x >= 0 ? 1 : -1;
+      vel.x = deflectSign * (1.8 + Math.abs(vel.x) * 0.4);
+      vel.y = Math.max(0.8, Math.abs(vel.y) * 0.25);
+      vel.z = Math.abs(vel.z) * 0.14 + 0.8;
+      if (!edgeApplied && params.hasEdge && params.batAfterPad) {
+        vel.x += params.edgeDeflection.x;
+        vel.y += params.edgeDeflection.y;
+        edgeApplied = true;
+      }
+    }
+    if (step % 2 === 0 || impacted) {
+      samples.push({ t, pos: cloneVec3(pos), vel: cloneVec3(vel) });
+    }
+    if (impacted && !deadRecorded) {
+      const elapsedSinceImpact = t - impactTime;
+      const speed = Math.hypot(vel.x, vel.y, vel.z);
+      if (elapsedSinceImpact >= BALL_DEAD_MIN_DELAY && speed <= BALL_DEAD_SPEED_THRESHOLD || elapsedSinceImpact >= BALL_DEAD_MAX_DELAY) {
+        ballDeadTime = t;
+        deadRecorded = true;
+        if (elapsedSinceImpact >= BALL_DEAD_MAX_DELAY) {
+          break;
+        }
+      }
+    }
+    if (deadRecorded && t >= ballDeadTime + 0.25) {
+      break;
+    }
+  }
+  if (!deadRecorded) {
+    ballDeadTime = impactTime + BALL_DEAD_MAX_DELAY;
+  }
+  const predictedSamples = [];
+  const pPos = cloneVec3(impactPos);
+  const pVel = cloneVec3(preImpactVel);
+  let pt = impactTime;
+  let pBounced = bounced;
+  let stumpsPos = { x: pPos.x, y: pPos.y, z: 0 };
+  let stumpsFound = false;
+  predictedSamples.push({ t: pt, pos: cloneVec3(pPos), vel: cloneVec3(pVel) });
+  for (let step = 0; step < 480; step++) {
+    const prevP = cloneVec3(pPos);
+    const drag = stepAirDrag(pVel, PHYSICS_DT);
+    const ax = drag.ax + (pBounced ? 0 : params.swingAccel * (1.6 + 1.2 * params.lateSwingFactor) + params.driftAccel * 1.5);
+    pVel.x += ax * PHYSICS_DT;
+    pVel.y += drag.ay * PHYSICS_DT;
+    pVel.z += drag.az * PHYSICS_DT;
+    pPos.x += pVel.x * PHYSICS_DT;
+    pPos.y += pVel.y * PHYSICS_DT;
+    pPos.z += pVel.z * PHYSICS_DT;
+    pt += PHYSICS_DT;
+    if (pPos.y <= BALL_RADIUS) {
+      pPos.y = BALL_RADIUS;
+      if (pVel.y < 0) {
+        pVel.y = Math.abs(pVel.y) * params.restitution;
+        pVel.z *= params.paceRetention;
+        pVel.x = pVel.x * params.paceRetention + (pBounced ? 0 : params.seamDeviation + params.spinDeviation);
+        pBounced = true;
+      }
+    }
+    if (pPos.z <= 0) {
+      const denom = prevP.z - pPos.z;
+      const alpha = denom > 1e-6 ? prevP.z / denom : 1;
+      stumpsPos = {
+        x: prevP.x + alpha * (pPos.x - prevP.x),
+        y: Math.max(BALL_RADIUS, prevP.y + alpha * (pPos.y - prevP.y)),
+        z: 0
+      };
+      predictedSamples.push({ t: pt, pos: cloneVec3(stumpsPos), vel: cloneVec3(pVel) });
+      stumpsFound = true;
+      break;
+    }
+    if (step % 2 === 0) {
+      predictedSamples.push({ t: pt, pos: cloneVec3(pPos), vel: cloneVec3(pVel) });
+    }
+  }
+  if (!stumpsFound) {
+    stumpsPos = cloneVec3(pPos);
+  }
+  const naturalSamples = [];
+  const nPos = cloneVec3(params.releasePos);
+  const nVel = cloneVec3(params.releaseVel);
+  let nt = 0;
+  let nBounced = false;
+  naturalSamples.push({ t: nt, pos: cloneVec3(nPos), vel: cloneVec3(nVel) });
+  for (let step = 0; step < maxSteps; step++) {
+    const drag = stepAirDrag(nVel, PHYSICS_DT);
+    nVel.x += drag.ax * PHYSICS_DT;
+    nVel.y += drag.ay * PHYSICS_DT;
+    nVel.z += drag.az * PHYSICS_DT;
+    nPos.x += nVel.x * PHYSICS_DT;
+    nPos.y += nVel.y * PHYSICS_DT;
+    nPos.z += nVel.z * PHYSICS_DT;
+    nt += PHYSICS_DT;
+    if (nPos.y <= BALL_RADIUS) {
+      nPos.y = BALL_RADIUS;
+      if (nVel.y < 0 && !nBounced) {
+        nBounced = true;
+        nVel.y = Math.abs(nVel.y) * params.restitution;
+        nVel.z *= params.paceRetention;
+        nVel.x *= params.paceRetention;
+      }
+    }
+    if (step % 2 === 0) {
+      naturalSamples.push({ t: nt, pos: cloneVec3(nPos), vel: cloneVec3(nVel) });
+    }
+    if (nPos.z <= params.padTarget.z || nt >= impactTime) {
+      naturalSamples.push({ t: nt, pos: cloneVec3(nPos), vel: cloneVec3(nVel) });
+      break;
+    }
+  }
+  return {
+    samples,
+    naturalSamples,
+    predictedSamples,
+    bouncePos,
+    bounceTime,
+    impactPos,
+    impactTime,
+    ballDeadTime,
+    stumpsPos,
+    batFirst: params.batFirst,
+    batAfterPad: params.batAfterPad
+  };
+}
+
+// src/shared/generator.ts
+var BOWLER_POOL = [
+  { name: "R. Kalyan", arm: "right", style: "fast", isSpinner: false },
+  { name: "M. Vance", arm: "left", style: "fast", isSpinner: false },
+  { name: "T. Sterling", arm: "right", style: "fast_medium", isSpinner: false },
+  { name: "M. Siddu", arm: "right", style: "medium_fast", isSpinner: false },
+  { name: "D. Morales", arm: "left", style: "medium_fast", isSpinner: false },
+  { name: "A. Perera", arm: "right", style: "off_spin", isSpinner: true },
+  { name: "K. Thorne", arm: "left", style: "off_spin", isSpinner: true },
+  { name: "S. Naidoo", arm: "right", style: "leg_spin", isSpinner: true },
+  { name: "J. Vance-Kerr", arm: "left", style: "leg_spin", isSpinner: true }
+];
+function planOver(overSeed) {
+  const rng = mulberry32(overSeed);
+  const bowler = pick(rng, BOWLER_POOL);
+  const initialSide = randBool(rng, 0.5) ? "over" : "around";
+  const switchAtBall = randBool(rng, 0.25) ? randInt(rng, 2, 6) : null;
+  const batsmanHand = randBool(rng, 0.72) ? "right" : "left";
+  const balance = ["A", "A", "A", "B", "B", "B"];
+  for (let i = balance.length - 1; i > 0; i--) {
+    const j = randInt(rng, 0, i);
+    [balance[i], balance[j]] = [balance[j], balance[i]];
+  }
+  const aIsOut = randBool(rng, 0.5);
+  const ucBall = randInt(rng, 1, 6);
+  return { bowler, initialSide, switchAtBall, batsmanHand, balance, aIsOut, ucBall };
+}
+function targetForBall(plan, ballInOver, difficulty) {
+  const idx = Math.min(6, Math.max(1, ballInOver)) - 1;
+  if (difficulty === "realistic" && ballInOver === plan.ucBall) return "UMPIRES_CALL";
+  const sym = plan.balance[idx];
+  return sym === "A" === plan.aIsOut ? "OUT" : "NOT_OUT";
+}
+function getPitchPhysics(pitch, isSpinner, rng) {
+  switch (pitch) {
+    case "green":
+      return {
+        restitution: randRange(rng, 0.5, 0.57),
+        paceRetention: randRange(rng, 0.88, 0.93),
+        seamMax: isSpinner ? 0.15 : 1.15,
+        spinMult: 0.55
+      };
+    case "dusty":
+      return {
+        // low and occasionally uneven
+        restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
+        paceRetention: randRange(rng, 0.78, 0.86),
+        seamMax: isSpinner ? 0.25 : 0.6,
+        spinMult: 1.45
+      };
+    case "bouncy":
+      return {
+        restitution: randRange(rng, 0.58, 0.66),
+        paceRetention: randRange(rng, 0.9, 0.95),
+        seamMax: isSpinner ? 0.12 : 0.7,
+        spinMult: 0.75
+      };
+    case "flat":
+    default:
+      return {
+        restitution: randRange(rng, 0.5, 0.55),
+        paceRetention: randRange(rng, 0.86, 0.91),
+        seamMax: isSpinner ? 0.1 : 0.35,
+        spinMult: 0.7
+      };
+  }
+}
+function getSwingAccel(conditions, format, pitch, isSpinner, rng, difficulty = "easy") {
+  if (isSpinner) return { swingAccel: 0, lateSwingFactor: 0 };
+  let baseMax = 1;
+  if (conditions === "overcast") baseMax = 1.9;
+  else if (conditions === "night") baseMax = 1.35;
+  if (difficulty === "realistic") baseMax *= conditions === "overcast" ? 1.75 : conditions === "night" ? 1.6 : 1.45;
+  const formatMult = format === "test" ? 1.15 : 0.85;
+  const lateSwingFactor = format === "test" ? pitch === "dusty" || pitch === "flat" ? randBool(rng, 0.25) ? 0.5 : 0.25 : 0.25 : 0.12;
+  const dir = randBool(rng, 0.5) ? 1 : -1;
+  return {
+    swingAccel: dir * randRange(rng, 0.2, baseMax * formatMult),
+    lateSwingFactor
+  };
+}
+function getSpinParams(bowler, batsmanHand, pitchMult, rng) {
+  if (!bowler.isSpinner) {
+    return { spinDeviation: 0, driftAccel: 0, spinRpm: randRange(rng, 900, 1400) };
+  }
+  let turnSign = 1;
+  if (bowler.arm === "right") {
+    turnSign = bowler.style === "off_spin" ? 1 : -1;
+  } else {
+    turnSign = bowler.style === "off_spin" ? -1 : 1;
+  }
+  if (batsmanHand === "left") turnSign *= -1;
+  const isSkidder = randBool(rng, 0.14);
+  const mag = isSkidder ? randRange(rng, 0.15, 0.4) : randRange(rng, 0.75, 1.85) * pitchMult;
+  const spinDeviation = turnSign * mag;
+  const driftAccel = -turnSign * randRange(rng, 0.2, 0.65);
+  const spinRpm = randRange(rng, 1800, 2600);
+  return { spinDeviation, driftAccel, spinRpm };
+}
+function getReleaseX(arm, side, rng) {
+  const mag = side === "over" ? randRange(rng, 0.55, 0.72) : randRange(rng, 0.68, 0.88);
+  const sign = arm === "right" ? side === "over" ? -1 : 1 : side === "over" ? 1 : -1;
+  return sign * mag;
+}
+function generateDelivery(options) {
+  const {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    forcedTarget
+  } = options;
+  const rng = mulberry32(seed);
+  const legSign = batsmanHand === "right" ? 1 : -1;
+  let targetTruth;
+  if (forcedTarget) {
+    targetTruth = forcedTarget;
+  } else if (difficulty === "realistic" && randBool(rng, 0.17)) {
+    targetTruth = "UMPIRES_CALL";
+  } else {
+    targetTruth = randBool(rng, 0.5) ? "OUT" : "NOT_OUT";
+  }
+  return solveForTarget({
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    targetTruth,
+    legSign,
+    attempt: 0
+  });
+}
+function solveForTarget(ctx) {
+  const {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    targetTruth,
+    legSign,
+    attempt
+  } = ctx;
+  const rng = mulberry32(hashSeed(seed, attempt + 1));
+  let notOutReason = "missing_off";
+  if (targetTruth === "NOT_OUT") {
+    const r = rng();
+    if (r < 0.22) notOutReason = "missing_off";
+    else if (r < 0.4) notOutReason = "missing_leg";
+    else if (r < 0.6) notOutReason = "missing_high";
+    else if (r < 0.76) notOutReason = "outside_leg_pitch";
+    else if (r < 0.9) notOutReason = "outside_off_impact";
+    else notOutReason = "bat_first";
+  }
+  const variation = pickVariation(bowler, rng, difficulty);
+  let lengthKey = variation.length ?? pickLength(bowler.isSpinner, rng, difficulty);
+  if (notOutReason === "missing_high") lengthKey = bowler.isSpinner ? "back_of_length" : rng() < 0.5 ? "back_of_length" : "short";
+  else if (lengthKey === "short" && targetTruth !== "NOT_OUT") lengthKey = "back_of_length";
+  const frontShots = bowler.isSpinner ? ["forward_defence", "sweep_miss", "flick_miss", "drive_miss", "no_shot"] : ["forward_defence", "drive_miss", "flick_miss", "no_shot"];
+  const goodShots = bowler.isSpinner ? ["forward_defence", "back_defence", "sweep_miss", "flick_miss", "no_shot"] : ["forward_defence", "back_defence", "flick_miss", "no_shot"];
+  const backShots = ["back_defence", "flick_miss", "no_shot"];
+  let shot = pick(
+    rng,
+    lengthKey === "yorker" ? backShots : lengthKey === "full" ? frontShots : lengthKey === "good" ? goodShots : backShots
+  );
+  if ((notOutReason === "outside_off_impact" || notOutReason === "bat_first") && shot === "no_shot") {
+    shot = "forward_defence";
+  }
+  const baseKmh = bowler.style === "fast" ? randRange(rng, 138, 150) : bowler.style === "fast_medium" ? randRange(rng, 130, 140) : bowler.style === "medium_fast" ? randRange(rng, 120, 132) : randRange(rng, 78, 95);
+  const speedKmh = bowler.isSpinner ? Math.min(94, Math.max(78.5, baseKmh * variation.speedMult)) : baseKmh * variation.speedMult;
+  const speedMs = speedKmh / 3.6;
+  const intoSign = intoBatsmanSign(batsmanHand);
+  const damp = attempt >= 6 ? 0.35 : attempt >= 2 ? 0.65 : 1;
+  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng);
+  pitchPhys.restitution += variation.bounceDelta;
+  pitchPhys.paceRetention = Math.min(0.97, pitchPhys.paceRetention + variation.paceRetentionDelta);
+  const swingRaw = getSwingAccel(
+    conditions,
+    format,
+    pitch,
+    bowler.isSpinner,
+    rng,
+    difficulty
+  );
+  let swingAccel = swingRaw.swingAccel * variation.swingMult * damp;
+  if (variation.swingDir) swingAccel = Math.abs(swingAccel) * variation.swingDir * intoSign;
+  const lateSwingFactor = variation.lateSwing ?? swingRaw.lateSwingFactor;
+  const realistic = difficulty === "realistic";
+  let { spinDeviation, driftAccel, spinRpm } = getSpinParams(
+    bowler,
+    batsmanHand,
+    pitchPhys.spinMult,
+    rng
+  );
+  if (realistic) {
+    spinDeviation *= 1.3;
+    driftAccel *= 1.25;
+  }
+  spinDeviation *= variation.turnMult;
+  driftAccel *= variation.driftMult;
+  spinDeviation *= damp;
+  driftAccel *= damp;
+  let seamDeviation = bowler.isSpinner ? 0 : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1)) * damp;
+  seamDeviation *= variation.seamMult;
+  if (variation.seamDir && !bowler.isSpinner) seamDeviation = Math.abs(seamDeviation) * variation.seamDir * intoSign;
+  const releasePos = {
+    x: getReleaseX(bowler.arm, bowlingSide, rng),
+    y: randRange(rng, 1.94, 2.12),
+    z: PITCH_LENGTH - 1.05
+  };
+  let padZ = shot === "forward_defence" || shot === "drive_miss" || shot === "sweep_miss" ? randRange(rng, 1.65, 2.05) : randRange(rng, 1.15, 1.5);
+  const marginPad = difficulty === "easy" ? BALL_DIAMETER + 0.025 : 0.025;
+  let targetStumpsX = 0;
+  const [lenLo, lenHi] = lengthRange(lengthKey, bowler.isSpinner);
+  let targetBounceZ = randRange(rng, lenLo, lenHi);
+  if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
+  if (realistic && attempt < 4 && lengthKey !== "yorker" && randBool(rng, 0.05)) targetBounceZ = 0.3;
+  if (targetTruth === "OUT") {
+    const maxStumpX = difficulty === "easy" ? HALF_STUMP_WIDTH * 0.55 : HALF_STUMP_WIDTH * 0.92;
+    targetStumpsX = randRange(rng, -maxStumpX, maxStumpX);
+  } else if (targetTruth === "UMPIRES_CALL") {
+    const side = randBool(rng, 0.5) ? 1 : -1;
+    targetStumpsX = side * (HALF_STUMP_WIDTH + randRange(rng, 8e-3, BALL_RADIUS * 0.7));
+  } else {
+    switch (notOutReason) {
+      case "missing_off":
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        break;
+      case "missing_leg":
+        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        break;
+      case "missing_high":
+        targetStumpsX = randRange(rng, -0.08, 0.08);
+        break;
+      case "outside_leg_pitch":
+        targetStumpsX = legSign * randRange(rng, 0.08, 0.22);
+        break;
+      case "outside_off_impact":
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + 0.03, HALF_STUMP_WIDTH + marginPad + 0.15);
+        break;
+      case "bat_first":
+        targetStumpsX = randRange(rng, -0.06, 0.06);
+        break;
+    }
+  }
+  const batFirst = targetTruth === "NOT_OUT" && notOutReason === "bat_first";
+  const batAfterPad = !batFirst && randBool(rng, 0.08);
+  const hasEdge = batFirst || batAfterPad;
+  const edgeDeflection = hasEdge ? {
+    x: (randBool(rng, 0.5) ? 1 : -1) * (difficulty === "easy" ? 0.9 : 0.35),
+    y: difficulty === "easy" ? 0.35 : 0.12,
+    z: 0.4
+  } : { x: 0, y: 0, z: 0 };
+  const totalFlightTime = releasePos.z / speedMs;
+  let vx = (targetStumpsX - releasePos.x) / totalFlightTime;
+  const vz = -speedMs;
+  const computeVyForBounceZ = (bZ) => {
+    const tB = Math.max(0.15, (releasePos.z - bZ) / speedMs);
+    return -(releasePos.y - BALL_RADIUS) / tB - 0.5 * 9.81 * tB;
+  };
+  let vy = computeVyForBounceZ(targetBounceZ);
+  let params = {
+    seed,
+    bowler,
+    bowlingSide,
+    batsmanHand,
+    shot,
+    conditions,
+    pitch,
+    format,
+    difficulty,
+    releasePos,
+    releaseVel: { x: vx, y: vy, z: vz },
+    swingAccel,
+    lateSwingFactor,
+    seamDeviation,
+    spinDeviation,
+    driftAccel,
+    spinRpm,
+    restitution: pitchPhys.restitution,
+    paceRetention: pitchPhys.paceRetention,
+    padTarget: { x: targetStumpsX, y: 0.35, z: padZ },
+    batFirst,
+    batAfterPad,
+    hasEdge,
+    edgeDeflection,
+    appealIntensity: rng(),
+    variation: variation.name
+  };
+  let sim = simulateDelivery(params);
+  if (targetBounceZ > 1) {
+    for (let k = 0; k < 8; k++) {
+      if (!sim.bouncePos) {
+        vy -= 0.4;
+      } else {
+        const errZ = targetBounceZ - sim.bouncePos.z;
+        if (Math.abs(errZ) < 0.05) break;
+        vy -= errZ * 0.22;
+      }
+      vx += (targetStumpsX - sim.stumpsPos.x) / totalFlightTime * 0.6;
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
+  }
+  const natH = sim.stumpsPos.y;
+  const highMin = STUMP_HEIGHT + BALL_RADIUS + (difficulty === "easy" ? BALL_DIAMETER + 0.04 : 0.06);
+  const lowBand = difficulty === "easy" ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
+  const targetStumpsY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? Math.max(natH, highMin) : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
+  for (let iter = 0; iter < 12; iter++) {
+    const errX = targetStumpsX - sim.stumpsPos.x;
+    const errY = targetStumpsY - sim.stumpsPos.y;
+    if (Math.abs(errX) < 8e-3 && Math.abs(errY) < 0.025) break;
+    vx += errX / totalFlightTime * 0.75;
+    if (sim.bouncePos !== null) {
+      vy -= errY * 1.4;
+    } else {
+      vy += errY * 1.4;
+    }
+    params = {
+      ...params,
+      releaseVel: { x: vx, y: vy, z: vz },
+      padTarget: { x: sim.impactPos.x, y: sim.impactPos.y, z: padZ }
+    };
+    sim = simulateDelivery(params);
+  }
+  if (targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") {
+    const desiredBounceX = legSign * (HALF_STUMP_WIDTH + marginPad + 0.05);
+    if (sim.bouncePos && sim.bouncePos.x * legSign <= HALF_STUMP_WIDTH + 0.01) {
+      vx += (desiredBounceX - sim.bouncePos.x) / Math.max(0.2, sim.bounceTime || 0.35);
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
+  }
+  const verdict = evaluateLBW(sim, params);
+  if (verdict.truth !== targetTruth && attempt < 12) {
+    return solveForTarget({ ...ctx, attempt: attempt + 1 });
+  }
+  let lengthLabel = "Full toss";
+  if (sim.bouncePos) {
+    const d = sim.bouncePos.z;
+    const keys = ["yorker", "full", "good", "back_of_length", "short"];
+    lengthLabel = LENGTH_LABEL.short;
+    for (const k of keys) {
+      if (d <= lengthRange(k, bowler.isSpinner)[1]) {
+        lengthLabel = LENGTH_LABEL[k];
+        break;
+      }
+    }
+  }
+  params = { ...params, lengthLabel };
+  return { params, simulation: sim, verdict };
+}
+
+// src/shared/multiplayer.ts
+function normalizeRoomCode(raw) {
+  return raw.toUpperCase().replace(/\s/g, "");
+}
+var ROOM_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+function generateRoomCode(rng = Math.random) {
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += ROOM_CHARS[Math.floor(rng() * ROOM_CHARS.length)];
+  }
+  return out;
+}
+function rankPlayers(players) {
+  return [...players].sort((a, b) => {
+    if (b.points !== a.points) return b.points - a.points;
+    const accA = a.ballsJudged > 0 ? a.correct / a.ballsJudged : 0;
+    const accB = b.ballsJudged > 0 ? b.correct / b.ballsJudged : 0;
+    if (Math.abs(accB - accA) > 1e-6) return accB - accA;
+    const avgA = a.ballsJudged > 0 ? a.totalDecisionTime / a.ballsJudged : Infinity;
+    const avgB = b.ballsJudged > 0 ? b.totalDecisionTime / b.ballsJudged : Infinity;
+    return avgA - avgB;
+  });
+}
+
+// src/shared/scoring.ts
+var REVIEW_STANDS_BONUS = 2;
+var REVIEW_OVERTURNED_PENALTY = 2;
+function scoreDecision(decision, decisionTimeSec, truth, review = null) {
+  if (decision === null || decisionTimeSec > DECISION_TIME_LIMIT || decisionTimeSec < 0) {
+    return { points: 0, correct: false, timedOut: decision === null, reviewAdjust: 0 };
+  }
+  if (review?.reviewed && review.overturned) {
+    return { points: -REVIEW_OVERTURNED_PENALTY, correct: false, timedOut: false, reviewAdjust: -REVIEW_OVERTURNED_PENALTY };
+  }
+  const isCorrect = truth === "UMPIRES_CALL" ? true : decision === truth;
+  if (!isCorrect) {
+    return { points: 0, correct: false, timedOut: false, reviewAdjust: 0 };
+  }
+  const base = decisionTimeSec <= FAST_DECISION_THRESHOLD ? 5 : 3;
+  const reviewAdjust = review?.reviewed ? REVIEW_STANDS_BONUS : 0;
+  return { points: base + reviewAdjust, correct: true, timedOut: false, reviewAdjust };
+}
+
+// src/server/ws/MultiplayerServer.ts
+var NEXT_BALL_FALLBACK_MS = 14e3;
+function parseCookies(raw) {
+  if (!raw) return {};
+  const out = {};
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+var MultiplayerServer = class {
+  wss;
+  rooms = /* @__PURE__ */ new Map();
+  clientRoom = /* @__PURE__ */ new Map();
+  randomQueue = [];
+  randomQueueTimer = null;
+  constructor(server) {
+    this.wss = new WebSocketServer({ server, path: "/ws" });
+    this.wss.on("error", () => void 0);
+    this.wss.on("connection", (ws, req) => this.handleConnection(ws, req));
+  }
+  send(ws, msg) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+  broadcast(room, msg) {
+    const data = JSON.stringify(msg);
+    for (const p of room.players) {
+      if (p.ws && p.ws.readyState === WebSocket.OPEN) {
+        p.ws.send(data);
+      }
+    }
+  }
+  handleConnection(ws, req) {
+    const cookies = parseCookies(req.headers.cookie);
+    let token = cookies[COOKIE_NAME];
+    if (!token && req.url) {
+      const url = new URL(req.url, "http://localhost");
+      token = url.searchParams.get("token") ?? "";
+    }
+    const auth = token ? verifyToken(token) : null;
+    if (!auth) {
+      this.send(ws, { type: "error", message: "Authentication required" });
+      ws.close();
+      return;
+    }
+    this.send(ws, { type: "connected", userId: auth.userId, email: auth.email });
+    ws.on("message", (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        this.handleMessage(ws, auth.userId, auth.email, msg);
+      } catch {
+        this.send(ws, { type: "error", message: "Invalid message" });
+      }
+    });
+    ws.on("close", () => this.handleDisconnect(ws));
+  }
+  handleMessage(ws, userId, email, msg) {
+    const type = String(msg.type ?? "");
+    const displayName = email.split("@")[0];
+    if (type === "join_random") {
+      this.removeFromRandomQueue(ws);
+      this.randomQueue.push({ ws, userId, email: displayName });
+      this.send(ws, {
+        type: "matchmaking_status",
+        playersFound: this.randomQueue.length,
+        maxWaitSec: 20
+      });
+      if (this.randomQueue.length >= 6) {
+        this.flushRandomQueue();
+      } else if (!this.randomQueueTimer) {
+        this.randomQueueTimer = setTimeout(() => this.flushRandomQueue(), 2e4);
+      }
+      return;
+    }
+    if (type === "cancel_random") {
+      this.removeFromRandomQueue(ws);
+      return;
+    }
+    if (type === "create_room") {
+      const s = msg.settings ?? {};
+      const code = generateRoomCode();
+      const settings = {
+        conditions: s.conditions ?? "day",
+        pitch: s.pitch ?? "flat",
+        format: s.format ?? "test",
+        overs: s.overs ?? 3,
+        camera: s.camera ?? "fpv"
+      };
+      const host = {
+        id: userId,
+        name: displayName,
+        isBot: false,
+        disconnected: false,
+        points: 0,
+        correct: 0,
+        ballsJudged: 0,
+        totalDecisionTime: 0,
+        ws,
+        drsState: createInitialDrsState(),
+        answeredBallIndex: 0,
+        readyAfterBallIndex: 0
+      };
+      const room = {
+        code,
+        isPrivate: true,
+        hostId: userId,
+        settings,
+        players: [host],
+        state: "lobby",
+        matchSeed: 0,
+        currentOver: 1,
+        ballInOver: 0,
+        ballIndex: 0,
+        overPlan: null,
+        currentBallSeed: 0,
+        currentVerdict: null,
+        awaitingNext: false
+      };
+      this.rooms.set(code, room);
+      this.clientRoom.set(ws, { roomCode: code, playerId: userId });
+      this.broadcastRoomState(room);
+      return;
+    }
+    if (type === "join_room") {
+      const code = normalizeRoomCode(String(msg.code ?? ""));
+      const room = this.rooms.get(code);
+      if (!room || room.state !== "lobby") {
+        this.send(ws, { type: "error", message: "Room not found or already started." });
+        return;
+      }
+      if (room.players.length >= 6) {
+        this.send(ws, { type: "error", message: "Room is full (max 6 players)." });
+        return;
+      }
+      const player = {
+        id: userId,
+        name: displayName,
+        isBot: false,
+        disconnected: false,
+        points: 0,
+        correct: 0,
+        ballsJudged: 0,
+        totalDecisionTime: 0,
+        ws,
+        drsState: createInitialDrsState(),
+        answeredBallIndex: 0,
+        readyAfterBallIndex: 0
+      };
+      room.players.push(player);
+      this.clientRoom.set(ws, { roomCode: code, playerId: userId });
+      this.broadcastRoomState(room);
+      return;
+    }
+    if (type === "start_room" || type === "rematch") {
+      const ref = this.clientRoom.get(ws);
+      if (!ref) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room || room.hostId !== ref.playerId) return;
+      this.startMatch(room);
+      return;
+    }
+    if (type === "ready_next") {
+      const ref = this.clientRoom.get(ws);
+      if (!ref) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room || room.state !== "playing" || Number(msg.ballIndex) !== room.ballIndex) return;
+      const player = room.players.find((p) => p.id === ref.playerId);
+      if (!player) return;
+      player.readyAfterBallIndex = room.ballIndex;
+      this.checkAllReady(room);
+      return;
+    }
+    if (type === "decision") {
+      const ref = this.clientRoom.get(ws);
+      if (!ref) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room || room.state !== "playing" || !room.currentVerdict) return;
+      const ballIndex = Number(msg.ballIndex);
+      if (ballIndex !== room.ballIndex) return;
+      const player = room.players.find((p) => p.id === ref.playerId);
+      if (!player || player.answeredBallIndex === ballIndex) return;
+      const rawDecision = msg.decision;
+      const rawTime = Number(msg.decisionTime ?? 5);
+      const validTime = rawTime >= 0 && rawTime <= 5.5;
+      const decision = validTime ? rawDecision : null;
+      const clampedTime = Math.min(5, Math.max(0, rawTime));
+      this.applyPlayerDecision(room, player, decision, clampedTime);
+      this.checkAllAnswered(room);
+    }
+  }
+  removeFromRandomQueue(ws) {
+    this.randomQueue = this.randomQueue.filter((q) => q.ws !== ws);
+    if (this.randomQueue.length === 0 && this.randomQueueTimer) {
+      clearTimeout(this.randomQueueTimer);
+      this.randomQueueTimer = null;
+    }
+  }
+  flushRandomQueue() {
+    if (this.randomQueueTimer) {
+      clearTimeout(this.randomQueueTimer);
+      this.randomQueueTimer = null;
+    }
+    if (this.randomQueue.length === 0) return;
+    const batch = this.randomQueue.splice(0, 6);
+    const conditionsList = ["day", "night", "overcast"];
+    const pitchList = ["green", "dusty", "bouncy", "flat"];
+    const formatList = ["test", "limited"];
+    const code = `RND-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`;
+    const settings = {
+      conditions: conditionsList[Math.floor(Math.random() * conditionsList.length)],
+      pitch: pitchList[Math.floor(Math.random() * pitchList.length)],
+      format: formatList[Math.floor(Math.random() * formatList.length)],
+      overs: 3,
+      camera: "fpv"
+      // Locked to Umpire FPV for random multiplayer
+    };
+    const players = batch.map((b) => ({
+      id: b.userId,
+      name: b.email,
+      isBot: false,
+      disconnected: false,
+      points: 0,
+      correct: 0,
+      ballsJudged: 0,
+      totalDecisionTime: 0,
+      ws: b.ws,
+      drsState: createInitialDrsState(),
+      answeredBallIndex: 0,
+      readyAfterBallIndex: 0
+    }));
+    if (players.length === 1) {
+      const botNames = ["Umpire-A", "Umpire-B", "Umpire-C", "Umpire-D", "Umpire-E"];
+      for (let i = 0; i < 5; i++) {
+        players.push({
+          id: `bot-${i + 1}`,
+          name: botNames[i],
+          isBot: true,
+          disconnected: false,
+          points: 0,
+          correct: 0,
+          ballsJudged: 0,
+          totalDecisionTime: 0,
+          ws: null,
+          drsState: createInitialDrsState(),
+          botAccuracy: 0.6 + Math.random() * 0.3,
+          botReactionSec: 1.5 + Math.random() * 3,
+          answeredBallIndex: 0,
+          readyAfterBallIndex: 0
+        });
+      }
+    }
+    const room = {
+      code,
+      isPrivate: false,
+      hostId: players[0].id,
+      settings,
+      players,
+      state: "lobby",
+      matchSeed: 0,
+      currentOver: 1,
+      ballInOver: 0,
+      ballIndex: 0,
+      overPlan: null,
+      currentBallSeed: 0,
+      currentVerdict: null,
+      awaitingNext: false
+    };
+    this.rooms.set(code, room);
+    for (const p of players) {
+      if (p.ws) this.clientRoom.set(p.ws, { roomCode: code, playerId: p.id });
+    }
+    this.startMatch(room);
+  }
+  broadcastRoomState(room) {
+    this.broadcast(room, {
+      type: "room_state",
+      code: room.code,
+      isPrivate: room.isPrivate,
+      hostId: room.hostId,
+      settings: room.settings,
+      state: room.state,
+      players: this.toSummary(room.players)
+    });
+  }
+  toSummary(players) {
+    return rankPlayers(players).map((p) => ({
+      id: p.id,
+      name: p.name,
+      isBot: p.isBot,
+      disconnected: p.disconnected,
+      points: p.points,
+      correct: p.correct,
+      ballsJudged: p.ballsJudged,
+      totalDecisionTime: p.totalDecisionTime
+    }));
+  }
+  startMatch(room) {
+    clearTimeout(room.ballTimer);
+    clearTimeout(room.nextBallTimer);
+    room.state = "playing";
+    room.matchSeed = Math.floor(Math.random() * 9e5) + 1e5;
+    room.currentOver = 1;
+    room.ballInOver = 0;
+    room.ballIndex = 0;
+    for (const p of room.players) {
+      p.points = 0;
+      p.correct = 0;
+      p.ballsJudged = 0;
+      p.totalDecisionTime = 0;
+      p.drsState = createInitialDrsState();
+      p.answeredBallIndex = 0;
+      p.readyAfterBallIndex = 0;
+    }
+    room.awaitingNext = false;
+    this.broadcast(room, {
+      type: "match_start",
+      matchSeed: room.matchSeed,
+      settings: room.settings,
+      players: this.toSummary(room.players)
+    });
+    this.nextBall(room);
+  }
+  nextBall(room) {
+    if (room.state !== "playing") return;
+    clearTimeout(room.nextBallTimer);
+    room.awaitingNext = false;
+    const totalBalls = room.settings.overs * 6;
+    if (room.ballIndex >= totalBalls) {
+      room.state = "finished";
+      this.broadcast(room, {
+        type: "match_end",
+        standings: this.toSummary(room.players)
+      });
+      return;
+    }
+    room.ballIndex++;
+    room.ballInOver++;
+    if (room.ballInOver > 6) {
+      room.currentOver++;
+      room.ballInOver = 1;
+      for (const p of room.players) {
+        p.drsState = createInitialDrsState();
+      }
+    }
+    if (!room.overPlan || room.ballInOver === 1) {
+      room.overPlan = planOver(hashSeed(room.matchSeed, room.currentOver));
+    }
+    const swapped = room.overPlan.switchAtBall !== null && room.ballInOver >= room.overPlan.switchAtBall;
+    const bowlingSide = swapped ? room.overPlan.initialSide === "over" ? "around" : "over" : room.overPlan.initialSide;
+    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver);
+    room.currentTarget = targetForBall(room.overPlan, room.ballInOver, "realistic");
+    const gen = generateDelivery({
+      seed: room.currentBallSeed,
+      bowler: room.overPlan.bowler,
+      bowlingSide,
+      batsmanHand: room.overPlan.batsmanHand,
+      conditions: room.settings.conditions,
+      pitch: room.settings.pitch,
+      format: room.settings.format,
+      difficulty: "realistic",
+      forcedTarget: room.currentTarget
+    });
+    room.currentVerdict = gen.verdict;
+    for (const p of room.players) {
+      if (p.isBot) {
+        const acc = p.botAccuracy ?? 0.75;
+        const rTime = p.botReactionSec ?? 2.8;
+        const pickCorrect = Math.random() < acc;
+        let botDec;
+        if (gen.verdict.truth === "UMPIRES_CALL") {
+          botDec = Math.random() < 0.5 ? "OUT" : "NOT_OUT";
+        } else if (pickCorrect) {
+          botDec = gen.verdict.truth;
+        } else {
+          botDec = gen.verdict.truth === "OUT" ? "NOT_OUT" : "OUT";
+        }
+        this.applyPlayerDecision(room, p, botDec, rTime);
+      }
+    }
+    this.broadcast(room, {
+      type: "ball_start",
+      ballIndex: room.ballIndex,
+      over: room.currentOver,
+      ballInOver: room.ballInOver,
+      totalBalls,
+      ballSeed: room.currentBallSeed,
+      bowler: room.overPlan.bowler,
+      bowlingSide,
+      batsmanHand: room.overPlan.batsmanHand,
+      switchNotice: room.overPlan.switchAtBall === room.ballInOver,
+      target: room.currentTarget
+    });
+    room.ballTimer = setTimeout(() => this.finishBall(room), 10500);
+  }
+  applyPlayerDecision(room, player, decision, decisionTime) {
+    if (!room.currentVerdict) return;
+    player.answeredBallIndex = room.ballIndex;
+    const drs = resolveDRS({
+      seed: room.currentBallSeed,
+      decision,
+      verdict: room.currentVerdict,
+      drsState: player.drsState
+    });
+    player.drsState = drs.nextDrsState;
+    const res = scoreDecision(decision, decisionTime, room.currentVerdict.truth, drs);
+    player.ballsJudged++;
+    if (res.correct) player.correct++;
+    player.points += res.points;
+    player.totalDecisionTime += decisionTime;
+    if (player.ws) {
+      this.send(player.ws, {
+        type: "your_ball_outcome",
+        ballIndex: room.ballIndex,
+        points: res.points,
+        correct: res.correct,
+        timedOut: res.timedOut,
+        drs,
+        verdict: room.currentVerdict
+      });
+    }
+  }
+  checkAllAnswered(room) {
+    const allHumansDone = room.players.filter((p) => !p.isBot && !p.disconnected).every((p) => p.answeredBallIndex === room.ballIndex);
+    if (allHumansDone) {
+      this.finishBall(room);
+    }
+  }
+  finishBall(room) {
+    clearTimeout(room.ballTimer);
+    if (room.state !== "playing") return;
+    for (const p of room.players) {
+      if (!p.isBot && !p.disconnected && p.answeredBallIndex !== room.ballIndex) {
+        this.applyPlayerDecision(room, p, null, 5);
+      }
+    }
+    this.broadcast(room, {
+      type: "leaderboard",
+      ballIndex: room.ballIndex,
+      players: this.toSummary(room.players)
+    });
+    room.awaitingNext = true;
+    clearTimeout(room.nextBallTimer);
+    room.nextBallTimer = setTimeout(() => this.nextBall(room), NEXT_BALL_FALLBACK_MS);
+    this.checkAllReady(room);
+  }
+  checkAllReady(room) {
+    if (!room.awaitingNext) return;
+    const humans = room.players.filter((p) => !p.isBot && !p.disconnected);
+    if (humans.every((p) => p.readyAfterBallIndex === room.ballIndex)) this.nextBall(room);
+  }
+  handleDisconnect(ws) {
+    this.removeFromRandomQueue(ws);
+    const ref = this.clientRoom.get(ws);
+    if (!ref) return;
+    this.clientRoom.delete(ws);
+    const room = this.rooms.get(ref.roomCode);
+    if (!room) return;
+    const player = room.players.find((p) => p.id === ref.playerId);
+    if (player) {
+      player.disconnected = true;
+      player.ws = null;
+    }
+    if (room.isPrivate && room.hostId === ref.playerId) {
+      const nextHost = room.players.find((p) => !p.isBot && !p.disconnected);
+      if (nextHost) {
+        room.hostId = nextHost.id;
+      }
+    }
+    const anyHumanLeft = room.players.some((p) => !p.isBot && !p.disconnected);
+    if (!anyHumanLeft) {
+      clearTimeout(room.ballTimer);
+      clearTimeout(room.nextBallTimer);
+      this.rooms.delete(room.code);
+      return;
+    }
+    if (room.state === "lobby") {
+      this.broadcastRoomState(room);
+    } else if (room.state === "playing") {
+      if (room.awaitingNext) this.checkAllReady(room);
+      else this.checkAllAnswered(room);
+    }
+  }
+};
+
+// src/server/index.ts
+function createApp() {
+  const app = express();
+  app.set("trust proxy", 1);
+  const allowedOrigins = /* @__PURE__ */ new Set([
+    "https://localhost",
+    "capacitor://localhost",
+    "http://localhost:5173"
+  ]);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+  app.use(compression());
+  app.use(express.json());
+  app.use(cookieParser());
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, time: (/* @__PURE__ */ new Date()).toISOString() });
+  });
+  app.use("/api/auth", authRouter);
+  app.use("/api/career", careerRouter);
+  app.use("/api/stats", statsRouter);
+  const clientDist = path.resolve(process.cwd(), "dist/client");
+  app.use(
+    "/assets",
+    express.static(path.join(clientDist, "assets"), {
+      maxAge: "1y",
+      immutable: true
+    })
+  );
+  app.use(express.static(clientDist, { maxAge: 0 }));
+  app.get("*", (_req, res, next) => {
+    if (_req.path.startsWith("/api/") || _req.path.startsWith("/ws")) {
+      next();
+      return;
+    }
+    res.sendFile(path.join(clientDist, "index.html"));
+  });
+  return app;
+}
+async function start() {
+  if (process.env.NODE_ENV !== "production") {
+    try {
+      process.loadEnvFile(".env");
+    } catch {
+    }
+  }
+  await ensureSeedUser();
+  const app = createApp();
+  const server = http.createServer(app);
+  new MultiplayerServer(server);
+  const port = Number(process.env.PORT) || 8787;
+  server.on("error", (err) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`[Server] Port ${port} is already in use by another program. Stop it or run with PORT=<free port> (and API_PORT=<same> for Vite).`);
+      process.exit(1);
+    }
+    throw err;
+  });
+  server.listen(port, "0.0.0.0", () => {
+    console.log(`[Server] Listening on http://0.0.0.0:${port}`);
+  });
+}
+if (process.env.NODE_ENV !== "test") {
+  start().catch((err) => {
+    console.error("[Server] Startup failed:", err);
+    process.exit(1);
+  });
+}
+export {
+  createApp
+};
