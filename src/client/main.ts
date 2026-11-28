@@ -13,7 +13,7 @@ import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
 import { ApiClient } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
-import { AppSettings, MenuOverlay } from './ui/MenuOverlay';
+import { AppSettings, MenuOverlay, MpLobbyInfo } from './ui/MenuOverlay';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hud = document.getElementById('hud') as HTMLDivElement;
@@ -105,8 +105,16 @@ let mpBallIndex = 0;
 let mpIsPrivate = false;
 let mpIsHost = false;
 let mpStandings: MpPlayerSummary[] = [];
+let mpLobby: MpLobbyInfo | null = null;
+let mpLobbyTimer = 0;
+let mpRoomCode = '';
+let mpMyId = '';
+let mpBoardExpanded = false;
+let mpLobbyExpanded = false;
+let mpOverDeadlineAt = 0;
+let mpOverTimer = 0;
 
-type UiState = 'ready' | 'bowling' | 'appeal' | 'deciding' | 'drs_intro' | 'replay' | 'result' | 'match_over' | 'over_view';
+type UiState = 'ready' | 'mp_lobby' | 'mp_waiting_over' | 'bowling' | 'appeal' | 'deciding' | 'drs_intro' | 'replay' | 'result' | 'match_over' | 'over_view';
 
 /** Actual paths of the balls bowled in the current over (for the end-of-over view). */
 interface OverBall {
@@ -207,7 +215,40 @@ const menu = new MenuOverlay(
         });
       }
     },
+    onEnterMultiplayerLobby: (client, lobby) => {
+      audio.unlock();
+      mpActive = true;
+      mpClient = client;
+      mpLobby = lobby;
+      mpRoomCode = lobby.code;
+      mpMyId = lobby.myId;
+      mpPlayers = lobby.players;
+      mpIsPrivate = true;
+      mpIsHost = lobby.hostId === lobby.myId;
+      matchSettings = {
+        conditions: lobby.settings.conditions,
+        pitch: lobby.settings.pitch,
+        format: lobby.settings.format,
+        overs: lobby.settings.overs,
+        difficulty: 'realistic',
+        camera: lobby.settings.camera,
+        callMode: lobby.settings.callMode ?? 'lbw_wides',
+      };
+      scene.applyMatchEnvironment(matchSettings.conditions, matchSettings.pitch, matchSettings.format);
+      scene.setCameraView(matchSettings.camera);
+      uiState = 'mp_lobby';
+      window.clearInterval(mpLobbyTimer);
+      mpLobbyTimer = window.setInterval(() => {
+        if (uiState === 'mp_lobby') renderHud();
+        else window.clearInterval(mpLobbyTimer);
+      }, 1000);
+      renderHud();
+    },
     onStartMultiplayerMatch: (client, settings: MpRoomSettings, players, isPrivate, isHost) => {
+      window.clearInterval(mpLobbyTimer);
+      if (mpLobby?.code) mpRoomCode = mpLobby.code;
+      mpMyId = menu.getMpMyId();
+      mpLobby = null;
       audio.unlock();
       mpActive = true;
       mpClient = client;
@@ -231,6 +272,18 @@ const menu = new MenuOverlay(
         const t = String(msg.type ?? '');
         if (t === 'ball_start') {
           clearMpNextCountdown();
+          cancelAnimationFrame(decisionTimerRaf);
+          mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
+          if (!mpOverTimer && mpOverDeadlineAt > 0) {
+            mpOverTimer = window.setInterval(() => {
+              if (mpActive && uiState !== 'match_over' && uiState !== 'mp_lobby') {
+                const el = document.getElementById('mp-over-rem');
+                const rem = Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000));
+                if (el) el.textContent = `${rem}s`;
+                if (uiState === 'mp_waiting_over') renderHud();
+              }
+            }, 1000);
+          }
           mpBallIndex = Number(msg.ballIndex);
           currentOver = Number(msg.over);
           ballInOver = Number(msg.ballInOver);
@@ -260,11 +313,18 @@ const menu = new MenuOverlay(
           uiState = 'bowling';
           renderHud();
           scene.startDelivery(currentParams, gen.simulation);
+        } else if (t === 'waiting_over') {
+          clearMpNextCountdown();
+          mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
+          uiState = 'mp_waiting_over';
+          renderHud();
         } else if (t === 'leaderboard') {
           mpPlayers = (msg.players as MpPlayerSummary[]) ?? mpPlayers;
           renderHud();
         } else if (t === 'match_end') {
           clearMpNextCountdown();
+          window.clearInterval(mpOverTimer);
+          mpOverTimer = 0;
           mpStandings = (msg.standings as MpPlayerSummary[]) ?? [];
           uiState = 'match_over';
           renderHud();
@@ -312,6 +372,13 @@ function startMatch(settings: MatchSettings): void {
 /** Stop everything about the current match and show the home screen. */
 function leaveMatch(): void {
   showScoringPopup = false;
+  window.clearInterval(mpLobbyTimer);
+  window.clearInterval(mpOverTimer);
+  mpOverTimer = 0;
+  mpOverDeadlineAt = 0;
+  mpRoomCode = '';
+  mpMyId = '';
+  mpLobby = null;
   cancelAnimationFrame(decisionTimerRaf);
   clearMpNextCountdown();
   if (mpActive) {
@@ -322,7 +389,7 @@ function leaveMatch(): void {
   scene.abortToIdle();
   uiState = 'ready';
   void NativeBridge.setKeepAwake(false);
-  menu.show(menu.getUser() ? 'home' : 'quickplay');
+  menu.show('home');
 }
 
 /** Home button: confirm while a match is in progress (the decision clock is paused meanwhile). */
@@ -708,6 +775,9 @@ function scoringPopupHtml(): string {
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct). 1st wrong call ends run!</li>`
     : '';
+  const mpLine = mpActive
+    ? `<li><strong>Multiplayer Over Limit:</strong> <strong>75s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
+    : '';
   return `
     <div class="result-card" style="max-width:340px;text-align:left;pointer-events:auto;">
       <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">📋 ${modeLabel} Scoring</div>
@@ -718,6 +788,7 @@ function scoringPopupHtml(): string {
         <li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>
         ${widesLine}
         ${streakLine}
+        ${mpLine}
       </ul>
       <button id="btn-close-scoring" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">Got it</button>
     </div>
@@ -738,6 +809,48 @@ function renderHud(caption = ''): void {
   let centerHtml = '';
   if (contextLost) {
     centerHtml = `<div class="caption-banner">Restoring WebGL Context...</div>`;
+  } else if (uiState === 'mp_lobby' && mpLobby) {
+    const activePlayers = mpLobby.players.filter((p) => !p.disconnected);
+    const now = Date.now();
+    const timerMsg =
+      activePlayers.length < 2
+        ? mpLobby.soloCloseAt
+          ? `Waiting for at least 2 players... (auto-closing in ${Math.max(0, Math.ceil((mpLobby.soloCloseAt - now) / 1000))}s)`
+          : 'Waiting for at least 2 players...'
+        : mpLobby.autoStartAt
+          ? `Auto-starting in ${Math.max(0, Math.ceil((mpLobby.autoStartAt - now) / 1000))}s...`
+          : 'Ready to start!';
+    const visibleLobbyPlayers = mpLobbyExpanded ? mpLobby.players : mpLobby.players.slice(0, 3);
+    const pList = visibleLobbyPlayers
+      .map(
+        (p, i) =>
+          `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(15,23,42,0.08);font-size:13px;">
+            <span>${i + 1}. <strong>${p.name}</strong> ${p.id === mpLobby!.hostId ? '👑' : ''}</span>
+            <span>${p.disconnected ? 'Disconnected' : 'Ready'}</span>
+          </div>`
+      )
+      .join('');
+    const lobbyToggleBtn =
+      mpLobby.players.length > 3
+        ? `<button id="btn-toggle-mp-lobby" style="margin-bottom:8px;padding:3px 10px;border-radius:6px;border:1px solid rgba(15,23,42,0.2);background:#e2e8f0;color:#0f172a;font-size:11px;font-weight:700;cursor:pointer;">${mpLobbyExpanded ? 'Minimize' : `Expand (${mpLobby.players.length})`}</button>`
+        : '';
+    centerHtml = `
+      <div class="result-card" style="min-width:290px;pointer-events:auto;">
+        <div style="font-size:20px;font-weight:900;margin-bottom:4px;">Room: ${mpLobby.code}</div>
+        <div style="font-size:12px;opacity:0.8;margin-bottom:8px;">Share code · ${activePlayers.length}/8 players</div>
+        <div style="text-align:left;margin-bottom:6px;">${pList}</div>
+        ${lobbyToggleBtn}
+        <div style="font-size:13px;font-weight:700;color:${activePlayers.length < 2 ? '#b45309' : '#15803d'};">${timerMsg}</div>
+      </div>
+    `;
+  } else if (uiState === 'mp_waiting_over') {
+    const rem = Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000));
+    centerHtml = `
+      <div class="result-card">
+        <div style="font-size:19px;font-weight:900;margin-bottom:4px;">Over ${currentOver} Complete!</div>
+        <div style="font-size:13px;opacity:0.85;">Waiting for other umpires... (${rem}s)</div>
+      </div>
+    `;
   } else if (showScoringPopup && uiState !== 'deciding' && uiState !== 'match_over') {
     centerHtml = scoringPopupHtml();
   } else if (uiState === 'ready' && !mpActive && upcomingOver()) {
@@ -848,7 +961,20 @@ function renderHud(caption = ''): void {
     !mpActive && overDone && (uiState === 'result' || uiState === 'match_over' || (uiState === 'ready' && ballInOver >= 6))
       ? `<button id="btn-view-over" class="btn btn-secondary-pill">🎯 View over</button>`
       : '';
-  if (uiState === 'over_view') {
+  if (uiState === 'mp_lobby' && mpLobby) {
+    const activeCount = mpLobby.players.filter((p) => !p.disconnected).length;
+    const isHost = mpLobby.hostId === mpLobby.myId;
+    bottomHtml = `
+      <div class="bottom-actions">
+        ${
+          isHost
+            ? `<button id="btn-mp-lobby-start" class="btn btn-primary" ${activeCount < 2 ? 'disabled style="opacity:0.55;"' : ''}>${activeCount < 2 ? 'Waiting for 2+ Players' : 'Start Match'}</button>`
+            : ''
+        }
+        <button id="btn-mp-lobby-leave" class="btn btn-secondary-pill">Leave Room</button>
+      </div>
+    `;
+  } else if (uiState === 'over_view') {
     bottomHtml = `<button id="btn-close-over" class="btn btn-primary">Close</button>`;
   } else if (mpActive && uiState === 'result') {
     bottomHtml = `<div class="bottom-actions"><button id="btn-mp-next" class="btn btn-primary" ${mpWaitingOthers ? 'disabled' : ''}>${mpNextLabel()}</button></div>`;
@@ -891,12 +1017,28 @@ function renderHud(caption = ''): void {
       : '';
 
   const canChangeCam = !mpActive && (uiState === 'ready' || uiState === 'result');
+  const rankedPlayers = mpPlayers.map((p, idx) => ({ p, rank: idx + 1 }));
+  let visibleBoardPlayers = rankedPlayers;
+  if (!mpBoardExpanded && rankedPlayers.length > 3) {
+    const myIdx = rankedPlayers.findIndex((x) => x.p.id === mpMyId);
+    if (myIdx >= 3) {
+      visibleBoardPlayers = [rankedPlayers[0], rankedPlayers[1], rankedPlayers[myIdx]];
+    } else {
+      visibleBoardPlayers = rankedPlayers.slice(0, 3);
+    }
+  }
   const mpBoardHtml = mpActive
-    ? `<div class="hud-pill" style="font-size:11px;min-width:130px;">
-        <div style="font-weight:800;margin-bottom:2px;">Leaderboard</div>
-        ${mpPlayers
-          .slice(0, 6)
-          .map((p, i) => `<div>${i + 1}. ${p.name}${p.disconnected ? ' (DC)' : ''}: <strong>${p.points}</strong></div>`)
+    ? `<div class="hud-pill" style="font-size:11px;min-width:140px;pointer-events:auto;">
+        ${mpRoomCode ? `<div style="font-weight:800;color:#fbbf24;margin-bottom:3px;">Room: ${mpRoomCode}</div>` : ''}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;gap:6px;">
+          <span style="font-weight:800;">Leaderboard</span>
+          ${mpPlayers.length > 3 ? `<button id="btn-toggle-mp-board" style="padding:2px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.12);color:#fff;font-size:10px;cursor:pointer;">${mpBoardExpanded ? 'Minimize' : `Expand (${mpPlayers.length})`}</button>` : ''}
+        </div>
+        ${visibleBoardPlayers
+          .map(({ p, rank }) => {
+            const isMe = p.id === mpMyId;
+            return `<div style="${isMe ? 'color:#4ade80;font-weight:800;' : ''}">${rank}. ${p.name}${isMe ? ' (You)' : ''}${p.disconnected ? ' (DC)' : ''}: <strong>${p.points}</strong></div>`;
+          })
           .join('')}
       </div>`
     : '';
@@ -914,7 +1056,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill">
-        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>🔥 Streak:</strong> ${currentStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${speedText}</div>
+        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>🔥 Streak:</strong> ${currentStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Over:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bat ${drsState.battingReviews}/1 · Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
@@ -933,6 +1075,20 @@ function renderHud(caption = ''): void {
   `;
 
   document.getElementById('btn-bowl')?.addEventListener('click', bowlNextBall);
+  document.getElementById('btn-mp-lobby-start')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playUiClick();
+    mpClient?.startRoom();
+  });
+  document.getElementById('btn-mp-lobby-leave')?.addEventListener('click', leaveMatch);
+  document.getElementById('btn-toggle-mp-lobby')?.addEventListener('click', () => {
+    mpLobbyExpanded = !mpLobbyExpanded;
+    renderHud();
+  });
+  document.getElementById('btn-toggle-mp-board')?.addEventListener('click', () => {
+    mpBoardExpanded = !mpBoardExpanded;
+    renderHud();
+  });
   document.getElementById('btn-mp-next')?.addEventListener('click', () => {
     audio.unlock();
     audio.playUiClick();

@@ -21,16 +21,23 @@ interface RoomPlayer extends MpPlayerSummary {
   botAccuracy?: number;
   botReactionSec?: number;
   answeredBallIndex: number;
-  /** Last ball after which this player said "bowl the next one" (tap or 4 s countdown). */
-  readyAfterBallIndex: number;
+  /** Index into room.overDeliveries for this player's current ball in the over. */
+  overCursor: number;
+  overDone: boolean;
 }
 
-/**
- * After a ball, each client plays its replay and then shows "Bowl next" with a 4 s
- * countdown; the next ball starts once every connected human is ready. This is only a
- * safety net for a stalled client (replay ~3-5 s + 4 s countdown + latency).
- */
-const NEXT_BALL_FALLBACK_MS = 14_000;
+/** 75-second deadline for each over in multiplayer. */
+const OVER_DEADLINE_MS = 75_000;
+
+interface OverDelivery {
+  ballIndex: number;
+  ballInOver: number;
+  ballSeed: number;
+  bowlingSide: 'over' | 'around';
+  target: LbwTruth;
+  verdict: LbwVerdict;
+  switchNotice: boolean;
+}
 
 interface Room {
   code: string;
@@ -41,18 +48,15 @@ interface Room {
   state: 'lobby' | 'playing' | 'finished';
   matchSeed: number;
   currentOver: number;
-  ballInOver: number;
   ballIndex: number;
-  legalBalls: number;
-  lastWasWide: boolean;
   overPlan: OverPlan | null;
-  currentTarget?: LbwTruth;
-  currentBallSeed: number;
-  currentVerdict: LbwVerdict | null;
-  ballTimer?: NodeJS.Timeout;
-  nextBallTimer?: NodeJS.Timeout;
-  /** Between a ball's result and the next delivery. */
-  awaitingNext: boolean;
+  overDeliveries: OverDelivery[];
+  overDeadlineAt: number;
+  overTimer?: NodeJS.Timeout;
+  soloTimer?: NodeJS.Timeout;
+  autoStartTimer?: NodeJS.Timeout;
+  soloCloseAt?: number;
+  autoStartAt?: number;
 }
 
 function parseCookies(raw?: string): Record<string, string> {
@@ -104,18 +108,15 @@ export class MultiplayerServer {
       token = url.searchParams.get('token') ?? '';
     }
     const auth = token ? verifyToken(token) : null;
-    if (!auth) {
-      this.send(ws, { type: 'error', message: 'Authentication required' });
-      ws.close();
-      return;
-    }
+    const userId = auth ? auth.userId : `guest-${crypto.randomUUID()}`;
+    const defaultName = auth ? auth.email.split('@')[0] : 'Guest';
 
-    this.send(ws, { type: 'connected', userId: auth.userId, email: auth.email });
+    this.send(ws, { type: 'connected', userId, email: defaultName });
 
     ws.on('message', (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-        this.handleMessage(ws, auth.userId, auth.email, msg);
+        this.handleMessage(ws, userId, defaultName, msg);
       } catch {
         this.send(ws, { type: 'error', message: 'Invalid message' });
       }
@@ -127,11 +128,12 @@ export class MultiplayerServer {
   private handleMessage(
     ws: WebSocket,
     userId: string,
-    email: string,
+    defaultName: string,
     msg: Record<string, unknown>
   ): void {
     const type = String(msg.type ?? '');
-    const displayName = email.split('@')[0];
+    const customName = typeof msg.playerName === 'string' ? msg.playerName.trim().slice(0, 24) : '';
+    const displayName = customName || (defaultName.includes('@') ? defaultName.split('@')[0] : defaultName);
 
     if (type === 'join_random') {
       this.removeFromRandomQueue(ws);
@@ -139,10 +141,11 @@ export class MultiplayerServer {
       this.send(ws, {
         type: 'matchmaking_status',
         playersFound: this.randomQueue.length,
+        maxPlayers: 10,
         maxWaitSec: 20,
       });
 
-      if (this.randomQueue.length >= 6) {
+      if (this.randomQueue.length >= 10) {
         this.flushRandomQueue();
       } else if (!this.randomQueueTimer) {
         this.randomQueueTimer = setTimeout(() => this.flushRandomQueue(), 20_000);
@@ -157,7 +160,16 @@ export class MultiplayerServer {
 
     if (type === 'create_room') {
       const s = (msg.settings ?? {}) as Partial<MpRoomSettings>;
-      const code = generateRoomCode();
+      const rawCode = typeof msg.code === 'string' ? normalizeRoomCode(msg.code) : '';
+      if (rawCode && !/^[A-Z0-9]{4,10}$/.test(rawCode)) {
+        this.send(ws, { type: 'error', message: 'Room ID must be 4-10 letters or numbers.' });
+        return;
+      }
+      if (rawCode && this.rooms.has(rawCode)) {
+        this.send(ws, { type: 'error', message: `Room "${rawCode}" is already in use. Choose another.` });
+        return;
+      }
+      const code = rawCode || generateRoomCode();
       const settings: MpRoomSettings = {
         conditions: s.conditions ?? 'day',
         pitch: s.pitch ?? 'flat',
@@ -178,7 +190,8 @@ export class MultiplayerServer {
         ws,
         drsState: createInitialDrsState(),
         answeredBallIndex: 0,
-        readyAfterBallIndex: 0,
+        overCursor: 0,
+        overDone: false,
       };
       const room: Room = {
         code,
@@ -189,17 +202,14 @@ export class MultiplayerServer {
         state: 'lobby',
         matchSeed: 0,
         currentOver: 1,
-        ballInOver: 0,
         ballIndex: 0,
-        legalBalls: 0,
-        lastWasWide: false,
         overPlan: null,
-        currentBallSeed: 0,
-        currentVerdict: null,
-        awaitingNext: false,
+        overDeliveries: [],
+        overDeadlineAt: 0,
       };
       this.rooms.set(code, room);
       this.clientRoom.set(ws, { roomCode: code, playerId: userId });
+      this.updatePrivateLobbyTimers(room);
       this.broadcastRoomState(room);
       return;
     }
@@ -211,8 +221,18 @@ export class MultiplayerServer {
         this.send(ws, { type: 'error', message: 'Room not found or already started.' });
         return;
       }
-      if (room.players.length >= 6) {
-        this.send(ws, { type: 'error', message: 'Room is full (max 6 players).' });
+      if (room.players.length >= 8) {
+        this.send(ws, { type: 'error', message: 'Room is full (max 8 players).' });
+        return;
+      }
+      const nameTaken = room.players.some(
+        (p) => !p.disconnected && p.name.toLowerCase() === displayName.toLowerCase()
+      );
+      if (nameTaken) {
+        this.send(ws, {
+          type: 'error',
+          message: `Name "${displayName}" is already taken in this room. Choose a different name.`,
+        });
         return;
       }
       const player: RoomPlayer = {
@@ -227,10 +247,12 @@ export class MultiplayerServer {
         ws,
         drsState: createInitialDrsState(),
         answeredBallIndex: 0,
-        readyAfterBallIndex: 0,
+        overCursor: 0,
+        overDone: false,
       };
       room.players.push(player);
       this.clientRoom.set(ws, { roomCode: code, playerId: userId });
+      this.updatePrivateLobbyTimers(room);
       this.broadcastRoomState(room);
       return;
     }
@@ -240,6 +262,13 @@ export class MultiplayerServer {
       if (!ref) return;
       const room = this.rooms.get(ref.roomCode);
       if (!room || room.hostId !== ref.playerId) return;
+      if (room.isPrivate && type === 'start_room') {
+        const activeCount = room.players.filter((p) => !p.isBot && !p.disconnected).length;
+        if (activeCount < 2) {
+          this.send(ws, { type: 'error', message: 'Need at least 2 players in the room to start.' });
+          return;
+        }
+      }
       this.startMatch(room);
       return;
     }
@@ -248,11 +277,23 @@ export class MultiplayerServer {
       const ref = this.clientRoom.get(ws);
       if (!ref) return;
       const room = this.rooms.get(ref.roomCode);
-      if (!room || room.state !== 'playing' || Number(msg.ballIndex) !== room.ballIndex) return;
+      if (!room || room.state !== 'playing') return;
       const player = room.players.find((p) => p.id === ref.playerId);
-      if (!player) return;
-      player.readyAfterBallIndex = room.ballIndex;
-      this.checkAllReady(room);
+      if (!player || player.overDone) return;
+      const cur = room.overDeliveries[player.overCursor];
+      if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+      player.overCursor++;
+      if (player.overCursor < room.overDeliveries.length) {
+        this.sendBallToPlayer(room, player, room.overDeliveries[player.overCursor]);
+      } else {
+        player.overDone = true;
+        this.send(player.ws, {
+          type: 'waiting_over',
+          over: room.currentOver,
+          overDeadlineAt: room.overDeadlineAt,
+        });
+        this.checkAllOverDone(room);
+      }
       return;
     }
 
@@ -260,13 +301,13 @@ export class MultiplayerServer {
       const ref = this.clientRoom.get(ws);
       if (!ref) return;
       const room = this.rooms.get(ref.roomCode);
-      if (!room || room.state !== 'playing' || !room.currentVerdict) return;
-
-      const ballIndex = Number(msg.ballIndex);
-      if (ballIndex !== room.ballIndex) return;
+      if (!room || room.state !== 'playing') return;
 
       const player = room.players.find((p) => p.id === ref.playerId);
-      if (!player || player.answeredBallIndex === ballIndex) return;
+      if (!player || player.overDone) return;
+      const delivery = room.overDeliveries[player.overCursor];
+      const ballIndex = Number(msg.ballIndex);
+      if (!delivery || ballIndex !== delivery.ballIndex || player.answeredBallIndex === ballIndex) return;
 
       const rawDecision = msg.decision as UmpireDecision | null;
       const rawTime = Number(msg.decisionTime ?? 5.0);
@@ -275,8 +316,12 @@ export class MultiplayerServer {
       const decision = validTime ? rawDecision : null;
       const clampedTime = Math.min(5.0, Math.max(0, rawTime));
 
-      this.applyPlayerDecision(room, player, decision, clampedTime);
-      this.checkAllAnswered(room);
+      this.applyPlayerDecision(room, player, delivery, decision, clampedTime);
+      this.broadcast(room, {
+        type: 'leaderboard',
+        ballIndex,
+        players: this.toSummary(room.players),
+      });
     }
   }
 
@@ -295,7 +340,7 @@ export class MultiplayerServer {
     }
     if (this.randomQueue.length === 0) return;
 
-    const batch = this.randomQueue.splice(0, 6);
+    const batch = this.randomQueue.splice(0, 10);
     const conditionsList: Conditions[] = ['day', 'night', 'overcast'];
     const pitchList: PitchType[] = ['green', 'dusty', 'bouncy', 'flat'];
     const formatList: MatchFormat[] = ['test', 'limited'];
@@ -322,7 +367,8 @@ export class MultiplayerServer {
       ws: b.ws,
       drsState: createInitialDrsState(),
       answeredBallIndex: 0,
-      readyAfterBallIndex: 0,
+      overCursor: 0,
+      overDone: false,
     }));
 
     // If only 1 human found after 20s, add 5 bots (accuracy 60-90%, reaction 1.5-4.5s)
@@ -343,7 +389,8 @@ export class MultiplayerServer {
           botAccuracy: 0.6 + Math.random() * 0.3,
           botReactionSec: 1.5 + Math.random() * 3.0,
           answeredBallIndex: 0,
-          readyAfterBallIndex: 0,
+          overCursor: 0,
+          overDone: false,
         });
       }
     }
@@ -357,14 +404,10 @@ export class MultiplayerServer {
       state: 'lobby',
       matchSeed: 0,
       currentOver: 1,
-      ballInOver: 0,
       ballIndex: 0,
-      legalBalls: 0,
-      lastWasWide: false,
       overPlan: null,
-      currentBallSeed: 0,
-      currentVerdict: null,
-      awaitingNext: false,
+      overDeliveries: [],
+      overDeadlineAt: 0,
     };
 
     this.rooms.set(code, room);
@@ -372,6 +415,63 @@ export class MultiplayerServer {
       if (p.ws) this.clientRoom.set(p.ws, { roomCode: code, playerId: p.id });
     }
     this.startMatch(room);
+  }
+
+  private clearLobbyTimers(room: Room): void {
+    if (room.soloTimer) {
+      clearTimeout(room.soloTimer);
+      room.soloTimer = undefined;
+    }
+    if (room.autoStartTimer) {
+      clearTimeout(room.autoStartTimer);
+      room.autoStartTimer = undefined;
+    }
+    room.soloCloseAt = undefined;
+    room.autoStartAt = undefined;
+  }
+
+  private updatePrivateLobbyTimers(room: Room): void {
+    if (!room.isPrivate || room.state !== 'lobby') return;
+    const activeCount = room.players.filter((p) => !p.isBot && !p.disconnected).length;
+    if (activeCount < 2) {
+      if (room.autoStartTimer) {
+        clearTimeout(room.autoStartTimer);
+        room.autoStartTimer = undefined;
+        room.autoStartAt = undefined;
+      }
+      if (!room.soloTimer) {
+        room.soloCloseAt = Date.now() + 90_000;
+        room.soloTimer = setTimeout(() => {
+          if (room.state !== 'lobby') return;
+          const stillSolo = room.players.filter((p) => !p.isBot && !p.disconnected).length < 2;
+          if (stillSolo) {
+            this.broadcast(room, {
+              type: 'room_closed',
+              reason: 'Room closed: no other player joined within 90 seconds.',
+            });
+            this.clearLobbyTimers(room);
+            for (const p of room.players) {
+              if (p.ws) this.clientRoom.delete(p.ws);
+            }
+            this.rooms.delete(room.code);
+          }
+        }, 90_000);
+      }
+    } else {
+      if (room.soloTimer) {
+        clearTimeout(room.soloTimer);
+        room.soloTimer = undefined;
+        room.soloCloseAt = undefined;
+      }
+      if (!room.autoStartTimer) {
+        room.autoStartAt = Date.now() + 75_000;
+        room.autoStartTimer = setTimeout(() => {
+          if (room.state === 'lobby') {
+            this.startMatch(room);
+          }
+        }, 75_000);
+      }
+    }
   }
 
   private broadcastRoomState(room: Room): void {
@@ -383,6 +483,8 @@ export class MultiplayerServer {
       settings: room.settings,
       state: room.state,
       players: this.toSummary(room.players),
+      soloCloseAt: room.soloCloseAt ?? null,
+      autoStartAt: room.autoStartAt ?? null,
     });
   }
 
@@ -400,15 +502,12 @@ export class MultiplayerServer {
   }
 
   private startMatch(room: Room): void {
-    clearTimeout(room.ballTimer);
-    clearTimeout(room.nextBallTimer);
+    this.clearLobbyTimers(room);
+    clearTimeout(room.overTimer);
     room.state = 'playing';
     room.matchSeed = Math.floor(Math.random() * 900000) + 100000;
     room.currentOver = 1;
-    room.ballInOver = 0;
     room.ballIndex = 0;
-    room.legalBalls = 0;
-    room.lastWasWide = false;
     for (const p of room.players) {
       p.points = 0;
       p.correct = 0;
@@ -416,135 +515,141 @@ export class MultiplayerServer {
       p.totalDecisionTime = 0;
       p.drsState = createInitialDrsState();
       p.answeredBallIndex = 0;
-      p.readyAfterBallIndex = 0;
+      p.overCursor = 0;
+      p.overDone = false;
     }
-    room.awaitingNext = false;
     this.broadcast(room, {
       type: 'match_start',
+      code: room.code,
+      isPrivate: room.isPrivate,
       matchSeed: room.matchSeed,
       settings: room.settings,
       players: this.toSummary(room.players),
     });
-    this.nextBall(room);
+    this.startOver(room, 1);
   }
 
-  private nextBall(room: Room): void {
+  private startOver(room: Room, overNum: number): void {
     if (room.state !== 'playing') return;
-    clearTimeout(room.nextBallTimer);
-    room.awaitingNext = false;
-    const totalBalls = room.settings.overs * 6;
-    if (room.legalBalls >= totalBalls) {
-      room.state = 'finished';
-      this.broadcast(room, {
-        type: 'match_end',
-        standings: this.toSummary(room.players),
-      });
-      return;
-    }
+    clearTimeout(room.overTimer);
+    room.currentOver = overNum;
+    room.overPlan = planOver(hashSeed(room.matchSeed, overNum));
+    room.overDeliveries = [];
+    const callMode = room.settings.callMode ?? 'lbw_wides';
 
-    room.ballIndex++;
-    if (!room.lastWasWide) {
-      room.ballInOver++;
-    }
-    if (room.ballInOver > 6) {
-      room.currentOver++;
-      room.ballInOver = 1;
-      for (const p of room.players) {
-        p.drsState = createInitialDrsState();
+    let legalCount = 0;
+    let safety = 0;
+    while (legalCount < 6 && safety < 12) {
+      safety++;
+      const ballInOver = legalCount + 1;
+      room.ballIndex++;
+      const swapped =
+        room.overPlan.switchAtBall !== null && ballInOver >= room.overPlan.switchAtBall;
+      const bowlingSide = swapped
+        ? room.overPlan.initialSide === 'over'
+          ? 'around'
+          : 'over'
+        : room.overPlan.initialSide;
+      const ballSeed = hashSeed(room.matchSeed, overNum, ballInOver, room.ballIndex);
+      const target = targetForBall(room.overPlan, ballInOver, 'realistic');
+      const gen = generateDelivery({
+        seed: ballSeed,
+        bowler: room.overPlan.bowler,
+        bowlingSide,
+        batsmanHand: room.overPlan.batsmanHand,
+        conditions: room.settings.conditions,
+        pitch: room.settings.pitch,
+        format: room.settings.format,
+        difficulty: 'realistic',
+        forcedTarget: target,
+        callMode,
+      });
+      room.overDeliveries.push({
+        ballIndex: room.ballIndex,
+        ballInOver,
+        ballSeed,
+        bowlingSide,
+        target,
+        verdict: gen.verdict,
+        switchNotice: room.overPlan.switchAtBall === ballInOver,
+      });
+      if (gen.verdict.truth !== 'WIDE') {
+        legalCount++;
       }
     }
-    if (!room.overPlan || (room.ballInOver === 1 && !room.lastWasWide)) {
-      room.overPlan = planOver(hashSeed(room.matchSeed, room.currentOver));
-    }
 
-    const swapped =
-      room.overPlan.switchAtBall !== null && room.ballInOver >= room.overPlan.switchAtBall;
-    const bowlingSide = swapped
-      ? room.overPlan.initialSide === 'over'
-        ? 'around'
-        : 'over'
-      : room.overPlan.initialSide;
+    const wideCount = room.overDeliveries.filter((d) => d.verdict.truth === 'WIDE').length;
+    const overMs = OVER_DEADLINE_MS + wideCount * 10_000;
+    room.overDeadlineAt = Date.now() + overMs;
+    room.overTimer = setTimeout(() => this.finishOver(room), overMs);
 
-    room.currentBallSeed = hashSeed(room.matchSeed, room.currentOver, room.ballInOver, room.ballIndex);
-    room.currentTarget = targetForBall(room.overPlan, room.ballInOver, 'realistic');
-    const callMode = room.settings.callMode ?? 'lbw_wides';
-    const gen = generateDelivery({
-      seed: room.currentBallSeed,
-      bowler: room.overPlan.bowler,
-      bowlingSide,
-      batsmanHand: room.overPlan.batsmanHand,
-      conditions: room.settings.conditions,
-      pitch: room.settings.pitch,
-      format: room.settings.format,
-      difficulty: 'realistic',
-      forcedTarget: room.currentTarget,
-      callMode,
-    });
-    room.currentVerdict = gen.verdict;
-    room.lastWasWide = gen.verdict.truth === 'WIDE';
-    if (!room.lastWasWide) {
-      room.legalBalls++;
-    }
-
-    // Resolve bots immediately for their reaction time
     for (const p of room.players) {
+      p.drsState = createInitialDrsState();
+      p.overCursor = 0;
+      p.overDone = false;
       if (p.isBot) {
         const acc = p.botAccuracy ?? 0.75;
         const rTime = p.botReactionSec ?? 2.8;
-        const pickCorrect = Math.random() < acc;
-        let botDec: UmpireDecision;
-        if (gen.verdict.truth === 'UMPIRES_CALL') {
-          botDec = Math.random() < 0.5 ? 'OUT' : 'NOT_OUT';
-        } else if (pickCorrect) {
-          botDec = gen.verdict.truth;
-        } else if (gen.verdict.truth === 'WIDE') {
-          botDec = 'FAIR';
-        } else if (gen.verdict.truth === 'FAIR') {
-          botDec = 'WIDE';
-        } else {
-          botDec = gen.verdict.truth === 'OUT' ? 'NOT_OUT' : 'OUT';
+        for (const d of room.overDeliveries) {
+          const pickCorrect = Math.random() < acc;
+          let botDec: UmpireDecision;
+          if (d.verdict.truth === 'UMPIRES_CALL') {
+            botDec = Math.random() < 0.5 ? 'OUT' : 'NOT_OUT';
+          } else if (pickCorrect) {
+            botDec = d.verdict.truth;
+          } else if (d.verdict.truth === 'WIDE') {
+            botDec = 'FAIR';
+          } else if (d.verdict.truth === 'FAIR') {
+            botDec = 'WIDE';
+          } else {
+            botDec = d.verdict.truth === 'OUT' ? 'NOT_OUT' : 'OUT';
+          }
+          this.applyPlayerDecision(room, p, d, botDec, rTime);
         }
-        this.applyPlayerDecision(room, p, botDec, rTime);
+        p.overDone = true;
+      } else if (!p.disconnected && room.overDeliveries.length > 0) {
+        this.sendBallToPlayer(room, p, room.overDeliveries[0]);
       }
     }
+  }
 
-    this.broadcast(room, {
+  private sendBallToPlayer(room: Room, player: RoomPlayer, d: OverDelivery): void {
+    if (!player.ws || !room.overPlan) return;
+    this.send(player.ws, {
       type: 'ball_start',
-      ballIndex: room.ballIndex,
+      ballIndex: d.ballIndex,
       over: room.currentOver,
-      ballInOver: room.ballInOver,
-      totalBalls,
-      ballSeed: room.currentBallSeed,
+      ballInOver: d.ballInOver,
+      totalBalls: room.settings.overs * 6,
+      ballSeed: d.ballSeed,
       bowler: room.overPlan.bowler,
-      bowlingSide,
+      bowlingSide: d.bowlingSide,
       batsmanHand: room.overPlan.batsmanHand,
-      switchNotice: room.overPlan.switchAtBall === room.ballInOver,
-      target: room.currentTarget,
-      callMode,
+      switchNotice: d.switchNotice,
+      target: d.target,
+      callMode: room.settings.callMode ?? 'lbw_wides',
+      overDeadlineAt: room.overDeadlineAt,
     });
-
-    // Timeout safety if a human takes too long (runup up to 2.6s + flight/ball-dead ~1.8s + 5s decision + latency)
-    room.ballTimer = setTimeout(() => this.finishBall(room), 10500);
   }
 
   private applyPlayerDecision(
     room: Room,
     player: RoomPlayer,
+    delivery: OverDelivery,
     decision: UmpireDecision | null,
     decisionTime: number
   ): void {
-    if (!room.currentVerdict) return;
-    player.answeredBallIndex = room.ballIndex;
+    player.answeredBallIndex = delivery.ballIndex;
 
     const drs = resolveDRS({
-      seed: room.currentBallSeed,
+      seed: delivery.ballSeed,
       decision,
-      verdict: room.currentVerdict,
+      verdict: delivery.verdict,
       drsState: player.drsState,
     });
     player.drsState = drs.nextDrsState;
 
-    const res = scoreDecision(decision, decisionTime, room.currentVerdict.truth, drs);
+    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, drs);
     player.ballsJudged++;
     if (res.correct) player.correct++;
     player.points += res.points;
@@ -553,33 +658,38 @@ export class MultiplayerServer {
     if (player.ws) {
       this.send(player.ws, {
         type: 'your_ball_outcome',
-        ballIndex: room.ballIndex,
+        ballIndex: delivery.ballIndex,
         points: res.points,
         correct: res.correct,
         timedOut: res.timedOut,
         drs,
-        verdict: room.currentVerdict,
+        verdict: delivery.verdict,
       });
     }
   }
 
-  private checkAllAnswered(room: Room): void {
+  private checkAllOverDone(room: Room): void {
     const allHumansDone = room.players
       .filter((p) => !p.isBot && !p.disconnected)
-      .every((p) => p.answeredBallIndex === room.ballIndex);
+      .every((p) => p.overDone);
     if (allHumansDone) {
-      this.finishBall(room);
+      this.finishOver(room);
     }
   }
 
-  private finishBall(room: Room): void {
-    clearTimeout(room.ballTimer);
+  private finishOver(room: Room): void {
+    clearTimeout(room.overTimer);
     if (room.state !== 'playing') return;
 
-    // Score 0 for any connected human who didn't answer in time
+    // Forfeit (0 pts) any remaining unjudged balls in this over
     for (const p of room.players) {
-      if (!p.isBot && !p.disconnected && p.answeredBallIndex !== room.ballIndex) {
-        this.applyPlayerDecision(room, p, null, 5.0);
+      if (!p.isBot && !p.disconnected) {
+        for (const d of room.overDeliveries) {
+          if (p.answeredBallIndex < d.ballIndex) {
+            this.applyPlayerDecision(room, p, d, null, 5.0);
+          }
+        }
+        p.overDone = true;
       }
     }
 
@@ -589,17 +699,15 @@ export class MultiplayerServer {
       players: this.toSummary(room.players),
     });
 
-    // Wait for every umpire's "Bowl next" (tap, or their 4 s countdown after the replay)
-    room.awaitingNext = true;
-    clearTimeout(room.nextBallTimer);
-    room.nextBallTimer = setTimeout(() => this.nextBall(room), NEXT_BALL_FALLBACK_MS);
-    this.checkAllReady(room);
-  }
-
-  private checkAllReady(room: Room): void {
-    if (!room.awaitingNext) return;
-    const humans = room.players.filter((p) => !p.isBot && !p.disconnected);
-    if (humans.every((p) => p.readyAfterBallIndex === room.ballIndex)) this.nextBall(room);
+    if (room.currentOver >= room.settings.overs) {
+      room.state = 'finished';
+      this.broadcast(room, {
+        type: 'match_end',
+        standings: this.toSummary(room.players),
+      });
+    } else {
+      this.startOver(room, room.currentOver + 1);
+    }
   }
 
   private handleDisconnect(ws: WebSocket): void {
@@ -627,17 +735,17 @@ export class MultiplayerServer {
 
     const anyHumanLeft = room.players.some((p) => !p.isBot && !p.disconnected);
     if (!anyHumanLeft) {
-      clearTimeout(room.ballTimer);
-      clearTimeout(room.nextBallTimer);
+      this.clearLobbyTimers(room);
+      clearTimeout(room.overTimer);
       this.rooms.delete(room.code);
       return;
     }
 
     if (room.state === 'lobby') {
+      this.updatePrivateLobbyTimers(room);
       this.broadcastRoomState(room);
     } else if (room.state === 'playing') {
-      if (room.awaitingNext) this.checkAllReady(room);
-      else this.checkAllAnswered(room);
+      this.checkAllOverDone(room);
     }
   }
 }

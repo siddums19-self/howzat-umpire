@@ -28,9 +28,20 @@ export interface AppSettings {
   showFps: boolean;
 }
 
+export interface MpLobbyInfo {
+  code: string;
+  hostId: string;
+  myId: string;
+  settings: MpRoomSettings;
+  players: MpPlayerSummary[];
+  soloCloseAt: number | null;
+  autoStartAt: number | null;
+}
+
 export interface MenuCallbacks {
   onStartQuickPlay: (settings: MatchSettings) => void;
   onStartCareerMatch: (assignment: CareerAssignment, resume: boolean) => void;
+  onEnterMultiplayerLobby: (client: MultiplayerClient, lobby: MpLobbyInfo) => void;
   onStartMultiplayerMatch: (
     client: MultiplayerClient,
     settings: MpRoomSettings,
@@ -62,6 +73,8 @@ export class MenuOverlay {
   private mpHostId = '';
   private mpPlayers: MpPlayerSummary[] = [];
   private mpError = '';
+  private mpPlayerName = '';
+  private mpStep: 'choice' | 'join' | 'create' = 'choice';
 
   constructor(callbacks: MenuCallbacks, initialSettings: AppSettings) {
     this.callbacks = callbacks;
@@ -80,7 +93,8 @@ export class MenuOverlay {
       this.careerSave = await ApiClient.getCareer();
       this.screen = 'home';
     } catch {
-      this.screen = 'auth';
+      this.isGuest = true;
+      this.screen = 'home';
     }
     this.render();
   }
@@ -106,17 +120,12 @@ export class MenuOverlay {
       this.render();
       return true;
     }
-    if (this.screen === 'quickplay' && this.isGuest) {
-      this.screen = 'auth';
+    if (this.screen === 'auth') {
+      this.screen = 'home';
       this.render();
       return true;
     }
-    if (this.screen === 'leaderboard') {
-      this.screen = this.isGuest ? 'quickplay' : 'home';
-      this.render();
-      return true;
-    }
-    if (['quickplay', 'career', 'stats', 'settings', 'multiplayer'].includes(this.screen)) {
+    if (['quickplay', 'career', 'stats', 'settings', 'multiplayer', 'leaderboard'].includes(this.screen)) {
       this.screen = 'home';
       this.render();
       return true;
@@ -126,6 +135,10 @@ export class MenuOverlay {
 
   public getUser(): AuthUser | null {
     return this.user;
+  }
+
+  public getMpMyId(): string {
+    return this.mpMyId;
   }
 
   public getCareerSave(): CareerSaveState | null {
@@ -166,7 +179,7 @@ export class MenuOverlay {
           <button class="menu-btn" type="submit">Login</button>
         </form>
         <button class="menu-btn secondary" id="btn-go-signup">Sign up</button>
-        <button class="menu-btn success" id="btn-guest">Continue as Guest</button>
+        <button class="menu-btn secondary" id="btn-auth-back">Back</button>
       </div>
     `;
 
@@ -194,10 +207,9 @@ export class MenuOverlay {
       this.render();
     });
 
-    document.getElementById('btn-guest')?.addEventListener('click', () => {
-      this.user = null;
-      this.isGuest = true;
-      this.screen = 'quickplay';
+    document.getElementById('btn-auth-back')?.addEventListener('click', () => {
+      this.errorMsg = '';
+      this.screen = 'home';
       this.render();
     });
   }
@@ -249,6 +261,51 @@ export class MenuOverlay {
   }
 
   private renderHome(): void {
+    if (!this.user) {
+      this.el.innerHTML = `
+        <div class="menu-card">
+          <h1 class="menu-title">🏏 HOWZAT! <span style="font-size:15px;color:#fbbf24;font-weight:700;">The Umpire's Call</span></h1>
+          <div class="welcome-hero">
+            <div class="welcome-hero-lead">Hi Cricket Fanatic, you are at the right place!</div>
+            <div class="welcome-hero-body">
+              Step onto the pitch, <strong>be in the shoes of the umpire</strong>, and see the game from their eyes now.
+            </div>
+            <div class="welcome-hero-cta">
+              <span>Come, Let's start!</span>
+              <span class="welcome-hero-sig">— Siddu</span>
+            </div>
+          </div>
+          <div class="welcome-actions">
+            <button class="menu-btn success" id="btn-qp">Quick Play</button>
+            <button class="menu-btn" id="btn-mp">Multiplayer</button>
+          </div>
+          <div style="text-align:center;margin-top:12px;">
+            <a href="#" id="link-login" style="color:#38bdf8;font-size:13px;font-weight:700;text-decoration:underline;">Login</a>
+          </div>
+        </div>
+      `;
+      document.getElementById('btn-qp')?.addEventListener('click', () => {
+        this.screen = 'quickplay';
+        this.render();
+      });
+      document.getElementById('btn-mp')?.addEventListener('click', () => {
+        this.screen = 'multiplayer';
+        this.mpError = '';
+        this.mpQueueStatus = '';
+        this.mpRoomCode = '';
+        this.mpStep = 'choice';
+        this.render();
+        void this.ensureMpClient();
+      });
+      document.getElementById('link-login')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.errorMsg = '';
+        this.screen = 'auth';
+        this.render();
+      });
+      return;
+    }
+
     const resume = this.careerSave?.activeMatch;
     const resumeAssignment = resume
       ? CAREER_ASSIGNMENTS.find((a) => a.id === resume.assignmentId)
@@ -293,6 +350,7 @@ export class MenuOverlay {
       this.mpError = '';
       this.mpQueueStatus = '';
       this.mpRoomCode = '';
+      this.mpStep = 'choice';
       this.render();
       void this.ensureMpClient();
     });
@@ -308,8 +366,9 @@ export class MenuOverlay {
     document.getElementById('btn-logout')?.addEventListener('click', async () => {
       await ApiClient.logout();
       this.user = null;
+      this.isGuest = true;
       this.careerSave = null;
-      this.screen = 'auth';
+      this.screen = 'home';
       this.render();
     });
   }
@@ -385,7 +444,7 @@ export class MenuOverlay {
         </div>
         <button class="menu-btn success" id="btn-start-qp">Start Match</button>
         <button class="menu-btn" id="btn-qp-leaderboard">🏆 Top 10 Streaks</button>
-        <button class="menu-btn secondary" id="btn-qp-back">${this.isGuest ? 'Back to Login' : 'Back'}</button>
+        <button class="menu-btn secondary" id="btn-qp-back">Back</button>
       </div>
     `;
 
@@ -410,8 +469,17 @@ export class MenuOverlay {
       this.render();
     });
 
+    document.getElementById('btn-qp-mp')?.addEventListener('click', () => {
+      this.mpError = '';
+      this.mpQueueStatus = '';
+      this.mpRoomCode = '';
+      this.screen = 'multiplayer';
+      this.render();
+      void this.ensureMpClient();
+    });
+
     document.getElementById('btn-qp-back')?.addEventListener('click', () => {
-      this.screen = this.isGuest ? 'auth' : 'home';
+      this.screen = 'home';
       this.render();
     });
   }
@@ -557,22 +625,42 @@ export class MenuOverlay {
   }
 
   private async ensureMpClient(): Promise<void> {
-    if (this.mpClient) return;
+    if (this.mpClient?.isConnected()) return;
+    this.mpClient?.close();
     this.mpClient = new MultiplayerClient((msg) => {
       const t = String(msg.type ?? '');
       if (t === 'connected') {
         this.mpMyId = String(msg.userId ?? '');
+      } else if (t === 'disconnected') {
+        this.mpClient = null;
       } else if (t === 'error') {
         this.mpError = String(msg.message ?? 'Error');
         if (this.screen === 'multiplayer') this.render();
       } else if (t === 'matchmaking_status') {
-        this.mpQueueStatus = `Searching... (${msg.playersFound}/6 players found, max 20s)`;
+        this.mpQueueStatus = `Searching... (${msg.playersFound}/${msg.maxPlayers ?? 10} players found, max 20s)`;
         if (this.screen === 'multiplayer') this.render();
       } else if (t === 'room_state') {
         this.mpRoomCode = String(msg.code ?? '');
         this.mpHostId = String(msg.hostId ?? '');
         this.mpPlayers = (msg.players as MpPlayerSummary[]) ?? [];
-        if (this.screen === 'multiplayer') this.render();
+        if (msg.isPrivate && msg.state === 'lobby') {
+          this.hide();
+          this.callbacks.onEnterMultiplayerLobby(this.mpClient!, {
+            code: this.mpRoomCode,
+            hostId: this.mpHostId,
+            myId: this.mpMyId,
+            settings: msg.settings as MpRoomSettings,
+            players: this.mpPlayers,
+            soloCloseAt: (msg.soloCloseAt as number | null) ?? null,
+            autoStartAt: (msg.autoStartAt as number | null) ?? null,
+          });
+        } else if (this.screen === 'multiplayer') {
+          this.render();
+        }
+      } else if (t === 'room_closed') {
+        this.mpRoomCode = '';
+        this.mpError = String(msg.reason ?? 'Room closed.');
+        this.show('multiplayer');
       } else if (t === 'match_start') {
         const settings = msg.settings as MpRoomSettings;
         const players = (msg.players as MpPlayerSummary[]) ?? [];
@@ -610,31 +698,127 @@ export class MenuOverlay {
         this.mpClient?.close();
         this.mpClient = null;
         this.mpRoomCode = '';
+        this.screen = this.isGuest ? 'quickplay' : 'home';
+        this.render();
+      });
+      return;
+    }
+
+    if (!this.mpPlayerName) {
+      this.mpPlayerName =
+        this.user?.email.split('@')[0] ||
+        localStorage.getItem('howzat_player_name') ||
+        '';
+    }
+
+    if (this.mpStep === 'choice') {
+      this.el.innerHTML = `
+        <div class="menu-card">
+          <h2 class="menu-title">Multiplayer</h2>
+          <p class="menu-sub">Enter your name, then choose Join or Create (max 8 private / 10 random).</p>
+          ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
+          <div class="form-group">
+            <label>Your Player Name (unique in room)</label>
+            <input class="form-input" id="mp-player-name" maxlength="24" placeholder="Enter your name" value="${this.mpPlayerName.replace(/"/g, '&quot;')}" />
+          </div>
+          <div class="menu-grid" style="margin-top:8px;">
+            <button class="menu-btn success" id="btn-mp-go-join" style="margin:0;">Join Room</button>
+            <button class="menu-btn" id="btn-mp-go-create" style="margin:0;">Create Room</button>
+          </div>
+          <button class="menu-btn secondary" id="btn-mp-back">Back</button>
+        </div>
+      `;
+
+      const nameInput = document.getElementById('mp-player-name') as HTMLInputElement | null;
+      nameInput?.addEventListener('input', () => {
+        this.mpPlayerName = nameInput.value;
+      });
+      const saveAndValidateName = (): boolean => {
+        const name = (nameInput?.value ?? this.mpPlayerName).trim().slice(0, 24);
+        if (!name) {
+          this.mpError = 'Please enter your player name first.';
+          this.render();
+          return false;
+        }
+        this.mpPlayerName = name;
+        localStorage.setItem('howzat_player_name', name);
+        this.mpError = '';
+        return true;
+      };
+
+      document.getElementById('btn-mp-go-join')?.addEventListener('click', () => {
+        if (!saveAndValidateName()) return;
+        this.mpStep = 'join';
+        this.render();
+      });
+      document.getElementById('btn-mp-go-create')?.addEventListener('click', () => {
+        if (!saveAndValidateName()) return;
+        this.mpStep = 'create';
+        this.render();
+      });
+      document.getElementById('btn-mp-back')?.addEventListener('click', () => {
+        this.mpError = '';
         this.screen = 'home';
         this.render();
       });
       return;
     }
 
+    if (this.mpStep === 'join') {
+      this.el.innerHTML = `
+        <div class="menu-card">
+          <h2 class="menu-title">Join Room</h2>
+          <p class="menu-sub">Playing as <strong>${this.mpPlayerName}</strong></p>
+          ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
+          <div class="form-group">
+            <label>Room ID (4-10 characters)</label>
+            <input class="form-input" id="mp-join-code" maxlength="10" placeholder="ABC123" style="text-transform:uppercase;" />
+          </div>
+          <button class="menu-btn success" id="btn-mp-join">Join Private Room</button>
+          <button class="menu-btn secondary" id="btn-mp-step-back">Back</button>
+        </div>
+      `;
+
+      const codeInput = document.getElementById('mp-join-code') as HTMLInputElement | null;
+      codeInput?.addEventListener('input', () => {
+        codeInput.value = normalizeRoomCode(codeInput.value);
+      });
+
+      document.getElementById('btn-mp-join')?.addEventListener('click', async () => {
+        this.mpError = '';
+        const code = normalizeRoomCode(codeInput?.value ?? '');
+        if (code.length < 4 || code.length > 10) {
+          this.mpError = 'Enter a 4-10 character room ID.';
+          this.render();
+          return;
+        }
+        await this.ensureMpClient();
+        this.mpClient?.joinRoom(code, this.mpPlayerName);
+      });
+
+      document.getElementById('btn-mp-step-back')?.addEventListener('click', () => {
+        this.mpError = '';
+        this.mpStep = 'choice';
+        this.render();
+      });
+      return;
+    }
+
+    // mpStep === 'create'
     this.el.innerHTML = `
       <div class="menu-card">
-        <h2 class="menu-title">Multiplayer</h2>
-        <p class="menu-sub">All players judge the exact same deliveries.</p>
+        <h2 class="menu-title">Create Room</h2>
+        <p class="menu-sub">Playing as <strong>${this.mpPlayerName}</strong> · Max 8 private / 10 random</p>
         ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
         <button class="menu-btn success" id="btn-mp-random">Online Random (3 Overs · LBW &amp; Wides)</button>
         ${this.mpQueueStatus ? `<div style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
 
         <hr style="border-color:rgba(255,255,255,0.1);margin:14px 0;" />
-        <div class="form-group">
-          <label>Join Private Room (6-char code)</label>
-          <div style="display:flex;gap:8px;">
-            <input class="form-input" id="mp-join-code" maxlength="8" placeholder="ABC123" style="text-transform:uppercase;" />
-            <button class="menu-btn" id="btn-mp-join" style="width:auto;margin:0;">Join</button>
-          </div>
-        </div>
-
-        <hr style="border-color:rgba(255,255,255,0.1);margin:14px 0;" />
         <div style="font-weight:700;font-size:13px;margin-bottom:6px;">Create Private Room</div>
+        <div class="form-group">
+          <label>Room ID (optional, 4-10 chars)</label>
+          <input class="form-input" id="mp-create-code" maxlength="10" placeholder="Leave blank to auto-generate" style="text-transform:uppercase;" />
+        </div>
         <div class="menu-grid">
           <select class="form-select" id="mp-cond">
             <option value="day">Day</option><option value="night">Night</option><option value="overcast">Overcast</option>
@@ -656,33 +840,30 @@ export class MenuOverlay {
           </select>
         </div>
         <button class="menu-btn" id="btn-mp-create">Create Private Room</button>
-        <button class="menu-btn secondary" id="btn-mp-back">Back</button>
+        <button class="menu-btn secondary" id="btn-mp-step-back">Back</button>
       </div>
     `;
 
-    const codeInput = document.getElementById('mp-join-code') as HTMLInputElement | null;
-    codeInput?.addEventListener('input', () => {
-      codeInput.value = normalizeRoomCode(codeInput.value);
+    document.getElementById('btn-mp-random')?.addEventListener('click', async () => {
+      this.mpError = '';
+      await this.ensureMpClient();
+      this.mpClient?.joinRandom(this.mpPlayerName);
     });
 
-    document.getElementById('btn-mp-random')?.addEventListener('click', () => {
-      this.mpError = '';
-      this.mpClient?.joinRandom();
+    const createCodeInput = document.getElementById('mp-create-code') as HTMLInputElement | null;
+    createCodeInput?.addEventListener('input', () => {
+      createCodeInput.value = normalizeRoomCode(createCodeInput.value);
     });
 
-    document.getElementById('btn-mp-join')?.addEventListener('click', () => {
+    document.getElementById('btn-mp-create')?.addEventListener('click', async () => {
       this.mpError = '';
-      const code = normalizeRoomCode(codeInput?.value ?? '');
-      if (code.length !== 6) {
-        this.mpError = 'Enter a 6-character room code.';
+      const customCode = normalizeRoomCode(createCodeInput?.value ?? '');
+      if (customCode && !/^[A-Z0-9]{4,10}$/.test(customCode)) {
+        this.mpError = 'Room ID must be 4-10 letters or numbers.';
         this.render();
         return;
       }
-      this.mpClient?.joinRoom(code);
-    });
-
-    document.getElementById('btn-mp-create')?.addEventListener('click', () => {
-      this.mpError = '';
+      await this.ensureMpClient();
       const settings: MpRoomSettings = {
         conditions: (document.getElementById('mp-cond') as HTMLSelectElement).value as Conditions,
         pitch: (document.getElementById('mp-pitch') as HTMLSelectElement).value as PitchType,
@@ -691,12 +872,13 @@ export class MenuOverlay {
         camera: (document.getElementById('mp-cam') as HTMLSelectElement).value as CameraView,
         callMode: (document.getElementById('mp-calls') as HTMLSelectElement).value as CallMode,
       };
-      this.mpClient?.createRoom(settings);
+      this.mpClient?.createRoom(settings, this.mpPlayerName, customCode || undefined);
     });
 
-    document.getElementById('btn-mp-back')?.addEventListener('click', () => {
+    document.getElementById('btn-mp-step-back')?.addEventListener('click', () => {
+      this.mpError = '';
       this.mpClient?.cancelRandom();
-      this.screen = 'home';
+      this.mpStep = 'choice';
       this.render();
     });
   }

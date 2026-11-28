@@ -42,26 +42,30 @@ export class MultiplayerClient {
     });
   }
 
+  public isConnected(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
   public send(payload: unknown): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(payload));
     }
   }
 
-  public joinRandom(): void {
-    this.send({ type: 'join_random' });
+  public joinRandom(playerName?: string): void {
+    this.send({ type: 'join_random', playerName });
   }
 
   public cancelRandom(): void {
     this.send({ type: 'cancel_random' });
   }
 
-  public createRoom(settings: MpRoomSettings): void {
-    this.send({ type: 'create_room', settings });
+  public createRoom(settings: MpRoomSettings, playerName?: string, code?: string): void {
+    this.send({ type: 'create_room', settings, playerName, code });
   }
 
-  public joinRoom(code: string): void {
-    this.send({ type: 'join_room', code });
+  public joinRoom(code: string, playerName?: string): void {
+    this.send({ type: 'join_room', code, playerName });
   }
 
   public startRoom(): void {
