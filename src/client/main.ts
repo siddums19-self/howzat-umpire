@@ -6,7 +6,7 @@ import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/del
 import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
 import { hashSeed } from '@shared/prng';
 import { scoreDecision, scoreStreakBall } from '@shared/scoring';
-import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, PitchType, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
+import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
 import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
@@ -44,9 +44,8 @@ let repeatBallForWide = false;
 let correctCount = 0;
 let currentStreak = 0;
 let streakSubmitted = false;
-let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
-let streakLbPitch: PitchType = 'green';
-let streakEntries: { id: string; name: string; streak: number; points: number; isGuest: boolean }[] = [];
+type StreakRow = { id: string; name: string; streak: number; points: number; pitch: string; isGuest: boolean };
+let streakBoards: { daily: StreakRow[]; weekly: StreakRow[]; monthly: StreakRow[] } = { daily: [], weekly: [], monthly: [] };
 let streakLoading = false;
 let showScoringPopup = false;
 let matchSeed = Math.floor(Date.now() % 1000000);
@@ -359,8 +358,7 @@ function startMatch(settings: MatchSettings): void {
   correctCount = 0;
   currentStreak = 0;
   streakSubmitted = false;
-  streakLbPitch = settings.pitch;
-  streakEntries = [];
+  streakBoards = { daily: [], weekly: [], monthly: [] };
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
@@ -628,7 +626,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     void persistAfterBall(res.correct, earnedPoints, elapsed, drs.overturned, matchCompleted);
   }
   if (matchSettings.streakMode && matchCompleted && currentStreak === 0) {
-    void loadStreakLeaderboard(streakPeriod, streakLbPitch);
+    void loadStreakLeaderboard();
   }
 
   const statusLabel = res.timedOut
@@ -734,19 +732,14 @@ function upcomingOver(): { over: number; plan: OverPlan } | null {
   return null;
 }
 
-async function loadStreakLeaderboard(
-  period: 'daily' | 'weekly' | 'monthly',
-  pitch: PitchType = streakLbPitch
-): Promise<void> {
-  streakPeriod = period;
-  streakLbPitch = pitch;
+async function loadStreakLeaderboard(): Promise<void> {
   streakLoading = true;
   renderHud();
   try {
-    const res = await ApiClient.getStreakLeaderboard(period, pitch);
-    streakEntries = res.entries;
+    const res = await ApiClient.getStreakLeaderboard();
+    streakBoards = res;
   } catch {
-    streakEntries = [];
+    streakBoards = { daily: [], weekly: [], monthly: [] };
   }
   streakLoading = false;
   renderHud();
@@ -911,56 +904,42 @@ function renderHud(caption = ''): void {
           menu.getUser()?.email.split('@')[0] ||
           localStorage.getItem('howzat_player_name') ||
           'Umpire';
-        const formHtml =
-          currentStreak > 0 && !streakSubmitted
-            ? `<div style="margin-top:10px;display:flex;gap:6px;justify-content:center;align-items:center;flex-wrap:wrap;">
-                <input id="streak-name-input" value="${defaultName}" maxlength="24" placeholder="Your name" style="padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-size:13px;width:150px;" />
-                <button id="btn-submit-streak" class="btn btn-primary" style="padding:6px 12px;font-size:13px;">Save to Top 10</button>
-              </div>`
-            : '';
-        const pitchColors: Record<PitchType, string> = {
-          green: '#8a9a5c',
-          dusty: '#cdb07c',
-          bouncy: '#d7c79a',
-          flat: '#bfa373',
-        };
-        const tabsHtml = `
-          <div class="lb-seg" style="margin-top:10px;">
-            <button class="lb-seg-btn ${streakPeriod === 'daily' ? 'active' : ''}" data-sp="daily">Daily</button>
-            <button class="lb-seg-btn ${streakPeriod === 'weekly' ? 'active' : ''}" data-sp="weekly">Weekly</button>
-            <button class="lb-seg-btn ${streakPeriod === 'monthly' ? 'active' : ''}" data-sp="monthly">Monthly</button>
-          </div>
-          <div class="pitch-chips">
-            ${(['green', 'dusty', 'bouncy', 'flat'] as PitchType[])
-              .map(
-                (p) =>
-                  `<button class="pitch-chip ${streakLbPitch === p ? 'active' : ''}" data-sp-pitch="${p}" style="${streakLbPitch === p ? 'background:#1e293b;color:#fbbf24;' : 'background:#f1f5f9;color:#0f172a;'}">
-                    <span class="pitch-dot" style="background:${pitchColors[p]}"></span>${p}
-                  </button>`
-              )
-              .join('')}
-          </div>`;
-        const lbHtml = streakLoading
-          ? `<div style="font-size:12px;opacity:0.7;margin-top:6px;">Loading Top 10...</div>`
-          : streakEntries.length > 0
-            ? `<div style="margin-top:6px;text-align:left;max-height:160px;overflow:auto;font-size:12px;">
-                ${streakEntries
+        const needsSave = currentStreak > 0 && !streakSubmitted;
+        const formHtml = needsSave
+          ? `<div style="margin-top:8px;padding:6px 8px;border-radius:8px;background:#cbd5e1;display:inline-flex;gap:6px;justify-content:center;align-items:center;">
+              <input id="streak-name-input" value="${defaultName}" maxlength="24" placeholder="Your name" style="height:30px;box-sizing:border-box;padding:4px 8px;border-radius:6px;border:1px solid #94a3b8;font-size:13px;width:135px;" />
+              <button id="btn-submit-streak" class="btn" style="height:30px;min-height:0;min-width:0;padding:0 12px;border-radius:6px;border:none;background:#2563eb;color:#fff;font-size:13px;font-weight:700;cursor:pointer;">Save</button>
+            </div>`
+          : '';
+        const renderSec = (title: string, list: StreakRow[]) => {
+          const rows =
+            list.length > 0
+              ? list
                   .map(
                     (e, i) =>
                       `<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid rgba(15,23,42,0.08);">
-                        <span>#${i + 1} <strong>${e.name}</strong>${e.isGuest ? ' (G)' : ''}</span>
+                        <span>#${i + 1} <strong>${e.name}</strong> <span style="opacity:0.65;">(${e.pitch})</span>${e.isGuest ? ' (G)' : ''}</span>
                         <span>🔥 ${e.streak} · ${e.points} pts</span>
                       </div>`
                   )
-                  .join('')}
-              </div>`
-            : `<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakPeriod} streaks yet.</div>`;
+                  .join('')
+              : `<div style="opacity:0.6;">No streaks yet.</div>`;
+          return `<div style="font-weight:800;font-size:12px;color:#0f172a;margin:7px 0 2px;">${title}</div>${rows}`;
+        };
+        const lbHtml = needsSave
+          ? ''
+          : streakLoading
+            ? `<div style="font-size:12px;opacity:0.7;margin-top:8px;">Loading Top 10...</div>`
+            : `<div style="margin-top:8px;text-align:left;max-height:190px;overflow:auto;font-size:12px;">
+                ${renderSec('Daily Top 10', streakBoards.daily)}
+                ${renderSec('Weekly Top 10', streakBoards.weekly)}
+                ${renderSec('Monthly Top 10', streakBoards.monthly)}
+              </div>`;
         centerHtml = `
           <div class="result-card" style="min-width:290px;">
             <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
             <div>Best Streak: <strong>🔥 ${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
             ${formHtml}
-            ${tabsHtml}
             ${lbHtml}
           </div>
         `;
@@ -1004,10 +983,17 @@ function renderHud(caption = ''): void {
     const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
     bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
   } else if (uiState === 'match_over') {
+    const canPlayAgain =
+      !mpActive &&
+      !activeCareerAssignment &&
+      (!matchSettings.streakMode || streakSubmitted || currentStreak === 0);
+    const playAgainBtn = canPlayAgain
+      ? `<button id="btn-play-again" class="btn btn-primary">Play Again</button>`
+      : '';
     bottomHtml =
       mpActive && mpIsPrivate && mpIsHost
         ? `<div style="display:flex;gap:10px;margin:0 auto;"><button id="btn-rematch" class="btn btn-primary">Rematch</button><button id="btn-back-menu" class="btn btn-primary" style="background:#475569;">Menu</button></div>`
-        : `<div class="bottom-actions">${viewOverBtn}<button id="btn-back-menu" class="btn btn-primary">Main Menu</button></div>`;
+        : `<div class="bottom-actions">${viewOverBtn}${playAgainBtn}<button id="btn-back-menu" class="btn btn-primary" ${canPlayAgain ? 'style="background:#475569;"' : ''}>Main Menu</button></div>`;
   } else if (uiState === 'deciding') {
     const isWideCheck = Boolean(currentVerdict?.missesBody);
     bottomHtml = isWideCheck
@@ -1128,6 +1114,11 @@ function renderHud(caption = ''): void {
     renderHud();
   });
   document.getElementById('btn-rematch')?.addEventListener('click', () => mpClient?.rematch());
+  document.getElementById('btn-play-again')?.addEventListener('click', () => {
+    audio.unlock();
+    audio.playUiClick();
+    startMatch(matchSettings);
+  });
   document.getElementById('btn-back-menu')?.addEventListener('click', leaveMatch);
   document.getElementById('btn-home')?.addEventListener('click', goHome);
   document.getElementById('btn-close-scoring')?.addEventListener('click', () => {
@@ -1163,17 +1154,7 @@ function renderHud(caption = ''): void {
     } catch {
       // ignore offline
     }
-    void loadStreakLeaderboard(streakPeriod, streakLbPitch);
-  });
-  document.querySelectorAll('[data-sp]').forEach((el) => {
-    el.addEventListener('click', () => {
-      void loadStreakLeaderboard(el.getAttribute('data-sp') as 'daily' | 'weekly' | 'monthly', streakLbPitch);
-    });
-  });
-  document.querySelectorAll('[data-sp-pitch]').forEach((el) => {
-    el.addEventListener('click', () => {
-      void loadStreakLeaderboard(streakPeriod, el.getAttribute('data-sp-pitch') as PitchType);
-    });
+    void loadStreakLeaderboard();
   });
   document.querySelectorAll('[data-cam]').forEach((el) => {
     el.addEventListener('click', () => {

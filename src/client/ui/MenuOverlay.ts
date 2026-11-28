@@ -158,7 +158,7 @@ export class MenuOverlay {
     else if (this.screen === 'stats') this.renderStats();
     else if (this.screen === 'settings') this.renderSettings();
     else if (this.screen === 'multiplayer') this.renderMultiplayer();
-    else if (this.screen === 'leaderboard') void this.renderLeaderboard('daily');
+    else if (this.screen === 'leaderboard') void this.renderLeaderboard();
   }
 
   private renderAuth(): void {
@@ -405,17 +405,15 @@ export class MenuOverlay {
           </div>
           <div class="form-group">
             <label>Overs</label>
-            <select class="form-select" id="qp-overs">
-              <option value="1">1 Over (6 balls)</option>
-              <option value="3">3 Overs (18 balls)</option>
-              <option value="5">5 Overs (30 balls)</option>
+            <select class="form-select" id="qp-overs" disabled style="opacity:0.45;cursor:not-allowed;">
+              <option value="" selected></option>
             </select>
           </div>
           <div class="form-group">
             <label>Play Mode</label>
             <select class="form-select" id="qp-mode">
+              <option value="streak" selected>Streak (Sudden Death)</option>
               <option value="standard">Standard (Overs)</option>
-              <option value="streak">Streak (Sudden Death)</option>
             </select>
           </div>
           <div class="form-group">
@@ -448,13 +446,38 @@ export class MenuOverlay {
       </div>
     `;
 
+    const modeEl = document.getElementById('qp-mode') as HTMLSelectElement | null;
+    const oversEl = document.getElementById('qp-overs') as HTMLSelectElement | null;
+    const syncOversState = () => {
+      if (!modeEl || !oversEl) return;
+      const isStreak = modeEl.value === 'streak';
+      if (isStreak) {
+        oversEl.innerHTML = `<option value="" selected></option>`;
+        oversEl.disabled = true;
+        oversEl.style.opacity = '0.45';
+        oversEl.style.cursor = 'not-allowed';
+      } else {
+        oversEl.innerHTML = `
+          <option value="1">1 Over (6 balls)</option>
+          <option value="3">3 Overs (18 balls)</option>
+          <option value="5">5 Overs (30 balls)</option>
+        `;
+        oversEl.disabled = false;
+        oversEl.style.opacity = '1';
+        oversEl.style.cursor = 'pointer';
+      }
+    };
+    modeEl?.addEventListener('change', syncOversState);
+    syncOversState();
+
     document.getElementById('btn-start-qp')?.addEventListener('click', () => {
       const streakMode = (document.getElementById('qp-mode') as HTMLSelectElement).value === 'streak';
+      const oversVal = Number((document.getElementById('qp-overs') as HTMLSelectElement).value);
       const settings: MatchSettings = {
         conditions: (document.getElementById('qp-cond') as HTMLSelectElement).value as Conditions,
         pitch: (document.getElementById('qp-pitch') as HTMLSelectElement).value as PitchType,
         format: (document.getElementById('qp-format') as HTMLSelectElement).value as MatchFormat,
-        overs: Number((document.getElementById('qp-overs') as HTMLSelectElement).value) as 1 | 3 | 5,
+        overs: (oversVal === 1 || oversVal === 3 || oversVal === 5 ? oversVal : 1) as 1 | 3 | 5,
         difficulty: (document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty,
         camera: (document.getElementById('qp-cam') as HTMLSelectElement).value as CameraView,
         callMode: (document.getElementById('qp-calls') as HTMLSelectElement).value as CallMode,
@@ -883,51 +906,14 @@ export class MenuOverlay {
     });
   }
 
-  private async renderLeaderboard(
-    period: 'daily' | 'weekly' | 'monthly',
-    pitch: PitchType = 'green'
-  ): Promise<void> {
-    const localBest = Number(localStorage.getItem(`howzat_guest_best_streak_${pitch}`) || '0');
-    const pitches: PitchType[] = ['green', 'dusty', 'bouncy', 'flat'];
-    const pitchColors: Record<PitchType, string> = {
-      green: '#8a9a5c',
-      dusty: '#cdb07c',
-      bouncy: '#d7c79a',
-      flat: '#bfa373',
-    };
+  private async renderLeaderboard(): Promise<void> {
     this.el.innerHTML = `
       <div class="menu-card">
         <h2 class="menu-title">🏆 Top 10 Streaks</h2>
-        <div class="lb-seg">
-          <button class="lb-seg-btn ${period === 'daily' ? 'active' : ''}" data-lb="daily">Daily</button>
-          <button class="lb-seg-btn ${period === 'weekly' ? 'active' : ''}" data-lb="weekly">Weekly</button>
-          <button class="lb-seg-btn ${period === 'monthly' ? 'active' : ''}" data-lb="monthly">Monthly</button>
-        </div>
-        <div class="pitch-chips">
-          ${pitches
-            .map(
-              (p) =>
-                `<button class="pitch-chip ${pitch === p ? 'active' : ''}" data-lbp="${p}">
-                  <span class="pitch-dot" style="background:${pitchColors[p]}"></span>${p}
-                </button>`
-            )
-            .join('')}
-        </div>
-        <div id="lb-rows" style="font-size:13px;min-height:120px;">Loading...</div>
-        ${localBest > 0 ? `<div class="menu-sub" style="margin-top:8px;">Your local best (${pitch}): <strong>${localBest}</strong></div>` : ''}
+        <div id="lb-rows" style="font-size:13px;min-height:120px;max-height:58vh;overflow:auto;">Loading...</div>
         <button class="menu-btn secondary" id="btn-lb-back">Back</button>
       </div>
     `;
-    this.el.querySelectorAll('[data-lb]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly', pitch);
-      });
-    });
-    this.el.querySelectorAll('[data-lbp]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        void this.renderLeaderboard(period, btn.getAttribute('data-lbp') as PitchType);
-      });
-    });
     document.getElementById('btn-lb-back')?.addEventListener('click', () => {
       this.screen = 'home';
       this.render();
@@ -936,20 +922,26 @@ export class MenuOverlay {
     const rowsEl = document.getElementById('lb-rows');
     if (!rowsEl) return;
     try {
-      const data = await ApiClient.getStreakLeaderboard(period, pitch);
-      if (data.entries.length === 0) {
-        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No ${pitch}-pitch streaks recorded for this ${period} window yet.</div>`;
-      } else {
-        rowsEl.innerHTML = data.entries
-          .map(
-            (e, i) =>
-              `<div class="stat-box" style="display:flex;justify-content:space-between;margin-bottom:5px;padding:6px 10px;">
-                <span>#${i + 1} <strong>${e.name}</strong>${e.isGuest ? ' (Guest)' : ''}</span>
-                <span>🔥 ${e.streak} · ${e.points} pts</span>
-              </div>`
-          )
-          .join('');
-      }
+      const data = await ApiClient.getStreakLeaderboard();
+      const renderSection = (title: string, list: typeof data.daily) => {
+        const body =
+          list.length === 0
+            ? `<div style="opacity:0.65;font-size:12px;padding:4px 0 8px;">No streaks yet.</div>`
+            : list
+                .map(
+                  (e, i) =>
+                    `<div class="stat-box" style="display:flex;justify-content:space-between;margin-bottom:4px;padding:5px 9px;">
+                      <span>#${i + 1} <strong>${e.name}</strong> <span style="opacity:0.7;font-size:11px;">(${e.pitch})</span>${e.isGuest ? ' (G)' : ''}</span>
+                      <span>🔥 ${e.streak} · ${e.points} pts</span>
+                    </div>`
+                )
+                .join('');
+        return `<div style="font-weight:800;font-size:13px;color:#fbbf24;margin:8px 0 4px;">${title}</div>${body}`;
+      };
+      rowsEl.innerHTML =
+        renderSection('Daily Top 10', data.daily) +
+        renderSection('Weekly Top 10', data.weekly) +
+        renderSection('Monthly Top 10', data.monthly);
     } catch {
       rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">Could not reach server leaderboard.</div>`;
     }
