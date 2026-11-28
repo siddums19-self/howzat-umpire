@@ -883,37 +883,62 @@ export class MenuOverlay {
     });
   }
 
-  private async renderLeaderboard(period: 'daily' | 'weekly' | 'monthly'): Promise<void> {
-    const localBest = Number(localStorage.getItem('howzat_guest_best_streak') || '0');
+  private async renderLeaderboard(
+    period: 'daily' | 'weekly' | 'monthly',
+    pitch: PitchType = 'green'
+  ): Promise<void> {
+    const localBest = Number(localStorage.getItem(`howzat_guest_best_streak_${pitch}`) || '0');
+    const pitches: PitchType[] = ['green', 'dusty', 'bouncy', 'flat'];
+    const pitchColors: Record<PitchType, string> = {
+      green: '#8a9a5c',
+      dusty: '#cdb07c',
+      bouncy: '#d7c79a',
+      flat: '#bfa373',
+    };
     this.el.innerHTML = `
       <div class="menu-card">
         <h2 class="menu-title">🏆 Top 10 Streaks</h2>
-        <div style="display:flex;gap:6px;margin-bottom:10px;">
-          <button class="menu-btn ${period === 'daily' ? 'success' : 'secondary'}" data-lb="daily" style="margin:0;padding:8px;">Daily</button>
-          <button class="menu-btn ${period === 'weekly' ? 'success' : 'secondary'}" data-lb="weekly" style="margin:0;padding:8px;">Weekly</button>
-          <button class="menu-btn ${period === 'monthly' ? 'success' : 'secondary'}" data-lb="monthly" style="margin:0;padding:8px;">Monthly</button>
+        <div class="lb-seg">
+          <button class="lb-seg-btn ${period === 'daily' ? 'active' : ''}" data-lb="daily">Daily</button>
+          <button class="lb-seg-btn ${period === 'weekly' ? 'active' : ''}" data-lb="weekly">Weekly</button>
+          <button class="lb-seg-btn ${period === 'monthly' ? 'active' : ''}" data-lb="monthly">Monthly</button>
+        </div>
+        <div class="pitch-chips">
+          ${pitches
+            .map(
+              (p) =>
+                `<button class="pitch-chip ${pitch === p ? 'active' : ''}" data-lbp="${p}">
+                  <span class="pitch-dot" style="background:${pitchColors[p]}"></span>${p}
+                </button>`
+            )
+            .join('')}
         </div>
         <div id="lb-rows" style="font-size:13px;min-height:120px;">Loading...</div>
-        ${localBest > 0 ? `<div class="menu-sub" style="margin-top:8px;">Your saved local best streak: <strong>${localBest}</strong></div>` : ''}
+        ${localBest > 0 ? `<div class="menu-sub" style="margin-top:8px;">Your local best (${pitch}): <strong>${localBest}</strong></div>` : ''}
         <button class="menu-btn secondary" id="btn-lb-back">Back</button>
       </div>
     `;
     this.el.querySelectorAll('[data-lb]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly');
+        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly', pitch);
+      });
+    });
+    this.el.querySelectorAll('[data-lbp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void this.renderLeaderboard(period, btn.getAttribute('data-lbp') as PitchType);
       });
     });
     document.getElementById('btn-lb-back')?.addEventListener('click', () => {
-      this.screen = this.isGuest ? 'quickplay' : 'home';
+      this.screen = 'home';
       this.render();
     });
 
     const rowsEl = document.getElementById('lb-rows');
     if (!rowsEl) return;
     try {
-      const data = await ApiClient.getStreakLeaderboard(period);
+      const data = await ApiClient.getStreakLeaderboard(period, pitch);
       if (data.entries.length === 0) {
-        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No streaks recorded for this ${period} window yet.</div>`;
+        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No ${pitch}-pitch streaks recorded for this ${period} window yet.</div>`;
       } else {
         rowsEl.innerHTML = data.entries
           .map(

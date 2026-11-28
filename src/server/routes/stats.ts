@@ -91,10 +91,12 @@ statsRouter.post('/ball', requireAuth, async (req: AuthedRequest, res) => {
 
 statsRouter.post('/streak', async (req, res) => {
   try {
-    const { name, streak, points, callMode, isGuest } = req.body ?? {};
+    const { name, streak, points, callMode, pitch, isGuest } = req.body ?? {};
     const cleanName = String(name ?? 'Umpire').trim().slice(0, 24) || 'Umpire';
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
+    const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
+    const cleanPitch = validPitches.has(String(pitch)) ? String(pitch) : 'flat';
     if (cleanStreak <= 0) {
       res.status(400).json({ error: 'Streak must be at least 1' });
       return;
@@ -105,6 +107,7 @@ statsRouter.post('/streak', async (req, res) => {
       streak: cleanStreak,
       points: cleanPoints,
       callMode: callMode === 'lbw_wides' ? 'lbw_wides' : 'lbw_only',
+      pitch: cleanPitch,
       isGuest: Boolean(isGuest),
       createdAt: new Date().toISOString(),
     };
@@ -119,11 +122,12 @@ statsRouter.post('/streak', async (req, res) => {
 statsRouter.get('/leaderboard', async (req, res) => {
   try {
     const period = String(req.query.period ?? 'daily');
+    const pitch = req.query.pitch ? String(req.query.pitch) : undefined;
     const now = Date.now();
     const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1;
     const sinceIso = new Date(now - days * 86_400_000).toISOString();
-    const entries = await getDb().getTopStreaks(sinceIso, 10);
-    res.json({ period, entries });
+    const entries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    res.json({ period, pitch: pitch ?? 'all', entries });
   } catch (err) {
     console.error('[Stats] GET /leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load leaderboard' });

@@ -139,15 +139,17 @@ export const ApiClient = {
     streak: number;
     points: number;
     callMode: string;
+    pitch: string;
     isGuest: boolean;
   }) =>
     req<{ ok: boolean }>('/api/stats/streak', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getStreakLeaderboard: (period: 'daily' | 'weekly' | 'monthly') =>
+  getStreakLeaderboard: (period: 'daily' | 'weekly' | 'monthly', pitch: string = 'green') =>
     req<{
       period: string;
-      entries: { id: string; name: string; streak: number; points: number; callMode: string; isGuest: boolean; createdAt: string }[];
-    }>(`/api/stats/leaderboard?period=${period}`),
+      pitch: string;
+      entries: { id: string; name: string; streak: number; points: number; callMode: string; pitch: string; isGuest: boolean; createdAt: string }[];
+    }>(`/api/stats/leaderboard?period=${period}&pitch=${encodeURIComponent(pitch)}`),
 };

@@ -6,7 +6,7 @@ import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/del
 import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
 import { hashSeed } from '@shared/prng';
 import { scoreDecision, scoreStreakBall } from '@shared/scoring';
-import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
+import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, PitchType, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
 import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
@@ -45,6 +45,7 @@ let correctCount = 0;
 let currentStreak = 0;
 let streakSubmitted = false;
 let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
+let streakLbPitch: PitchType = 'green';
 let streakEntries: { id: string; name: string; streak: number; points: number; isGuest: boolean }[] = [];
 let streakLoading = false;
 let showScoringPopup = false;
@@ -358,6 +359,7 @@ function startMatch(settings: MatchSettings): void {
   correctCount = 0;
   currentStreak = 0;
   streakSubmitted = false;
+  streakLbPitch = settings.pitch;
   streakEntries = [];
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
@@ -609,9 +611,10 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       earnedPoints = scoreStreakBall(res.points, currentStreak);
     }
   } else if (matchSettings.streakMode) {
-    const prevBest = Number(localStorage.getItem('howzat_guest_best_streak') || '0');
+    const key = `howzat_guest_best_streak_${matchSettings.pitch}`;
+    const prevBest = Number(localStorage.getItem(key) || '0');
     if (currentStreak > prevBest) {
-      localStorage.setItem('howzat_guest_best_streak', String(currentStreak));
+      localStorage.setItem(key, String(currentStreak));
     }
   }
   totalPoints += earnedPoints;
@@ -625,7 +628,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     void persistAfterBall(res.correct, earnedPoints, elapsed, drs.overturned, matchCompleted);
   }
   if (matchSettings.streakMode && matchCompleted && currentStreak === 0) {
-    void loadStreakLeaderboard(streakPeriod);
+    void loadStreakLeaderboard(streakPeriod, streakLbPitch);
   }
 
   const statusLabel = res.timedOut
@@ -731,12 +734,16 @@ function upcomingOver(): { over: number; plan: OverPlan } | null {
   return null;
 }
 
-async function loadStreakLeaderboard(period: 'daily' | 'weekly' | 'monthly'): Promise<void> {
+async function loadStreakLeaderboard(
+  period: 'daily' | 'weekly' | 'monthly',
+  pitch: PitchType = streakLbPitch
+): Promise<void> {
   streakPeriod = period;
+  streakLbPitch = pitch;
   streakLoading = true;
   renderHud();
   try {
-    const res = await ApiClient.getStreakLeaderboard(period);
+    const res = await ApiClient.getStreakLeaderboard(period, pitch);
     streakEntries = res.entries;
   } catch {
     streakEntries = [];
@@ -911,11 +918,27 @@ function renderHud(caption = ''): void {
                 <button id="btn-submit-streak" class="btn btn-primary" style="padding:6px 12px;font-size:13px;">Save to Top 10</button>
               </div>`
             : '';
+        const pitchColors: Record<PitchType, string> = {
+          green: '#8a9a5c',
+          dusty: '#cdb07c',
+          bouncy: '#d7c79a',
+          flat: '#bfa373',
+        };
         const tabsHtml = `
-          <div style="display:flex;gap:6px;justify-content:center;margin-top:10px;">
-            <button class="btn" data-sp="daily" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'daily' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'daily' ? '#fff' : '#0f172a'};">Daily</button>
-            <button class="btn" data-sp="weekly" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'weekly' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'weekly' ? '#fff' : '#0f172a'};">Weekly</button>
-            <button class="btn" data-sp="monthly" style="padding:4px 10px;font-size:12px;background:${streakPeriod === 'monthly' ? '#0f172a' : '#e2e8f0'};color:${streakPeriod === 'monthly' ? '#fff' : '#0f172a'};">Monthly</button>
+          <div class="lb-seg" style="margin-top:10px;">
+            <button class="lb-seg-btn ${streakPeriod === 'daily' ? 'active' : ''}" data-sp="daily">Daily</button>
+            <button class="lb-seg-btn ${streakPeriod === 'weekly' ? 'active' : ''}" data-sp="weekly">Weekly</button>
+            <button class="lb-seg-btn ${streakPeriod === 'monthly' ? 'active' : ''}" data-sp="monthly">Monthly</button>
+          </div>
+          <div class="pitch-chips">
+            ${(['green', 'dusty', 'bouncy', 'flat'] as PitchType[])
+              .map(
+                (p) =>
+                  `<button class="pitch-chip ${streakLbPitch === p ? 'active' : ''}" data-sp-pitch="${p}" style="${streakLbPitch === p ? 'background:#1e293b;color:#fbbf24;' : 'background:#f1f5f9;color:#0f172a;'}">
+                    <span class="pitch-dot" style="background:${pitchColors[p]}"></span>${p}
+                  </button>`
+              )
+              .join('')}
           </div>`;
         const lbHtml = streakLoading
           ? `<div style="font-size:12px;opacity:0.7;margin-top:6px;">Loading Top 10...</div>`
@@ -1134,16 +1157,22 @@ function renderHud(caption = ''): void {
         streak: currentStreak,
         points: totalPoints,
         callMode: matchSettings.callMode ?? 'lbw_only',
+        pitch: matchSettings.pitch,
         isGuest: !menu.getUser(),
       });
     } catch {
       // ignore offline
     }
-    void loadStreakLeaderboard(streakPeriod);
+    void loadStreakLeaderboard(streakPeriod, streakLbPitch);
   });
   document.querySelectorAll('[data-sp]').forEach((el) => {
     el.addEventListener('click', () => {
-      void loadStreakLeaderboard(el.getAttribute('data-sp') as 'daily' | 'weekly' | 'monthly');
+      void loadStreakLeaderboard(el.getAttribute('data-sp') as 'daily' | 'weekly' | 'monthly', streakLbPitch);
+    });
+  });
+  document.querySelectorAll('[data-sp-pitch]').forEach((el) => {
+    el.addEventListener('click', () => {
+      void loadStreakLeaderboard(streakPeriod, el.getAttribute('data-sp-pitch') as PitchType);
     });
   });
   document.querySelectorAll('[data-cam]').forEach((el) => {

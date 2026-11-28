@@ -52,6 +52,7 @@ export interface StreakEntry {
   streak: number;
   points: number;
   callMode: string;
+  pitch: string;
   isGuest: boolean;
   createdAt: string;
 }
@@ -66,7 +67,7 @@ export interface DbAdapter {
   saveStats(userId: string, stats: UserStatsRecord): Promise<void>;
   saveMatchRecord(matchId: string, data: Record<string, unknown>): Promise<void>;
   saveStreakEntry(entry: StreakEntry): Promise<void>;
-  getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]>;
+  getTopStreaks(sinceIso: string, limit: number, pitch?: string): Promise<StreakEntry[]>;
 }
 
 class InMemoryDb implements DbAdapter {
@@ -116,9 +117,9 @@ class InMemoryDb implements DbAdapter {
     this.streaks.push(entry);
   }
 
-  async getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]> {
+  async getTopStreaks(sinceIso: string, limit: number, pitch?: string): Promise<StreakEntry[]> {
     return this.streaks
-      .filter((e) => e.createdAt >= sinceIso)
+      .filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === 'all' || e.pitch === pitch))
       .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
       .slice(0, limit);
   }
@@ -179,13 +180,14 @@ class FirestoreDb implements DbAdapter {
     await this.fs.collection('streaks').doc(entry.id).set(entry);
   }
 
-  async getTopStreaks(sinceIso: string, limit: number): Promise<StreakEntry[]> {
+  async getTopStreaks(sinceIso: string, limit: number, pitch?: string): Promise<StreakEntry[]> {
     const snap = await this.fs
       .collection('streaks')
       .where('createdAt', '>=', sinceIso)
       .get();
     return snap.docs
       .map((d) => d.data() as StreakEntry)
+      .filter((e) => !pitch || pitch === 'all' || e.pitch === pitch)
       .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
       .slice(0, limit);
   }
@@ -202,8 +204,9 @@ export function getDb(): DbAdapter {
     Boolean(process.env.K_SERVICE); // Cloud Run env var
 
   if (useFirestore) {
-    console.log('[DB] Using Google Cloud Firestore');
-    dbInstance = new FirestoreDb(new Firestore());
+    const databaseId = process.env.FIRESTORE_DATABASE_ID || 'howzat-umpire-dn';
+    console.log(`[DB] Using Google Cloud Firestore (database: ${databaseId})`);
+    dbInstance = new FirestoreDb(new Firestore({ databaseId }));
   } else {
     console.log('[DB] Using in-memory adapter (local dev)');
     dbInstance = new InMemoryDb();

@@ -82,8 +82,8 @@ var InMemoryDb = class {
   async saveStreakEntry(entry) {
     this.streaks.push(entry);
   }
-  async getTopStreaks(sinceIso, limit) {
-    return this.streaks.filter((e) => e.createdAt >= sinceIso).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+  async getTopStreaks(sinceIso, limit, pitch) {
+    return this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
   }
 };
 var FirestoreDb = class {
@@ -126,9 +126,9 @@ var FirestoreDb = class {
   async saveStreakEntry(entry) {
     await this.fs.collection("streaks").doc(entry.id).set(entry);
   }
-  async getTopStreaks(sinceIso, limit) {
+  async getTopStreaks(sinceIso, limit, pitch) {
     const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
-    return snap.docs.map((d) => d.data()).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+    return snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
   }
 };
 var dbInstance = null;
@@ -136,8 +136,9 @@ function getDb() {
   if (dbInstance) return dbInstance;
   const useFirestore = Boolean(process.env.FIRESTORE_EMULATOR_HOST) || Boolean(process.env.GOOGLE_CLOUD_PROJECT) || Boolean(process.env.K_SERVICE);
   if (useFirestore) {
-    console.log("[DB] Using Google Cloud Firestore");
-    dbInstance = new FirestoreDb(new Firestore());
+    const databaseId = process.env.FIRESTORE_DATABASE_ID || "howzat-umpire-dn";
+    console.log(`[DB] Using Google Cloud Firestore (database: ${databaseId})`);
+    dbInstance = new FirestoreDb(new Firestore({ databaseId }));
   } else {
     console.log("[DB] Using in-memory adapter (local dev)");
     dbInstance = new InMemoryDb();
@@ -420,10 +421,12 @@ statsRouter.post("/ball", requireAuth, async (req, res) => {
 });
 statsRouter.post("/streak", async (req, res) => {
   try {
-    const { name, streak, points, callMode, isGuest } = req.body ?? {};
+    const { name, streak, points, callMode, pitch, isGuest } = req.body ?? {};
     const cleanName = String(name ?? "Umpire").trim().slice(0, 24) || "Umpire";
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
+    const validPitches = /* @__PURE__ */ new Set(["green", "dusty", "bouncy", "flat"]);
+    const cleanPitch = validPitches.has(String(pitch)) ? String(pitch) : "flat";
     if (cleanStreak <= 0) {
       res.status(400).json({ error: "Streak must be at least 1" });
       return;
@@ -434,6 +437,7 @@ statsRouter.post("/streak", async (req, res) => {
       streak: cleanStreak,
       points: cleanPoints,
       callMode: callMode === "lbw_wides" ? "lbw_wides" : "lbw_only",
+      pitch: cleanPitch,
       isGuest: Boolean(isGuest),
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -447,11 +451,12 @@ statsRouter.post("/streak", async (req, res) => {
 statsRouter.get("/leaderboard", async (req, res) => {
   try {
     const period = String(req.query.period ?? "daily");
+    const pitch = req.query.pitch ? String(req.query.pitch) : void 0;
     const now = Date.now();
     const days = period === "monthly" ? 30 : period === "weekly" ? 7 : 1;
     const sinceIso = new Date(now - days * 864e5).toISOString();
-    const entries = await getDb().getTopStreaks(sinceIso, 10);
-    res.json({ period, entries });
+    const entries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    res.json({ period, pitch: pitch ?? "all", entries });
   } catch (err) {
     console.error("[Stats] GET /leaderboard error:", err);
     res.status(500).json({ error: "Failed to load leaderboard" });
