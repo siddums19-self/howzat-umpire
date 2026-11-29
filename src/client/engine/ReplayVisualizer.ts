@@ -177,19 +177,6 @@ export class ReplayVisualizer {
     this.impactMarker = impactMarker;
     this.impactT = sim.impactTime;
 
-    if (verdict.batFirst || verdict.batAfterPad) {
-      const edgeMarker = new THREE.Mesh(
-        new THREE.TorusGeometry(BALL_RADIUS * 1.8, BALL_RADIUS * 0.25, 10, 24),
-        new THREE.MeshBasicMaterial({ color: 0xfacc15 })
-      );
-      edgeMarker.position.set(
-        sim.impactPos.x,
-        sim.impactPos.y,
-        verdict.batFirst ? sim.impactPos.z + 0.18 : sim.impactPos.z - 0.05
-      );
-      this.group.add(edgeMarker);
-    }
-
     const stumpsBall = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS * 1.15, 18, 14),
       new THREE.MeshBasicMaterial({

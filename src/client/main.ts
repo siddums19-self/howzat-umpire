@@ -881,31 +881,7 @@ function renderHud(caption = ''): void {
   } else if (uiState === 'drs_intro' && lastDrsOutcome) {
     centerHtml = `<div class="caption-banner">📺 Bowler reviews</div>`;
   } else if (uiState === 'replay') {
-    let ultraHtml = '';
-    if (currentVerdict && !currentVerdict.missesBody) {
-      const isBatFirst = currentVerdict.batFirst;
-      const isBatAfter = currentVerdict.batAfterPad;
-      const label = isBatFirst
-        ? 'ULTRAEDGE: BAT FIRST (EDGE)'
-        : isBatAfter
-          ? 'ULTRAEDGE: PAD FIRST · BAT AFTER'
-          : 'ULTRAEDGE: NO BAT EDGE';
-      const spikePath = isBatFirst
-        ? 'M0,14 L42,14 L46,2 L50,26 L54,5 L58,23 L62,14 L120,14'
-        : isBatAfter
-          ? 'M0,14 L64,14 L68,4 L72,24 L76,7 L80,21 L84,14 L120,14'
-          : 'M0,14 L52,14 L55,11 L58,17 L61,14 L120,14';
-      const color = isBatFirst || isBatAfter ? '#facc15' : '#94a3b8';
-      ultraHtml = `
-        <div style="margin-top:6px;background:rgba(15,23,42,0.88);border:1px solid rgba(255,255,255,0.2);border-radius:10px;padding:6px 12px;color:#fff;display:flex;align-items:center;gap:10px;">
-          <svg width="110" height="28" viewBox="0 0 120 28" style="flex-shrink:0;">
-            <path d="${spikePath}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" />
-          </svg>
-          <span style="font-size:11px;font-weight:800;letter-spacing:0.04em;color:${color};">${label}</span>
-        </div>
-      `;
-    }
-    centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>${ultraHtml}`;
+    centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
   } else if (uiState === 'result') {
     centerHtml = lastResultHtml;
   } else if (uiState === 'match_over') {

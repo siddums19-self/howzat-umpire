@@ -308,12 +308,11 @@ function solveForTarget(ctx: {
   let notOutReason: NotOutReason = 'missing_off';
   if (targetTruth === 'NOT_OUT') {
     const r = rng();
-    if (r < 0.22) notOutReason = 'missing_off';
-    else if (r < 0.40) notOutReason = 'missing_leg';
-    else if (r < 0.60) notOutReason = 'missing_high';
-    else if (r < 0.76) notOutReason = 'outside_leg_pitch';
-    else if (r < 0.90) notOutReason = 'outside_off_impact';
-    else notOutReason = 'bat_first';
+    if (r < 0.24) notOutReason = 'missing_off';
+    else if (r < 0.44) notOutReason = 'missing_leg';
+    else if (r < 0.66) notOutReason = 'missing_high';
+    else if (r < 0.84) notOutReason = 'outside_leg_pitch';
+    else notOutReason = 'outside_off_impact';
   }
 
   // Delivery type for this bowler (stock ~80%, specials ~20%) and the length bowled
@@ -334,7 +333,7 @@ function solveForTarget(ctx: {
     rng,
     lengthKey === 'yorker' ? backShots : lengthKey === 'full' ? frontShots : lengthKey === 'good' ? goodShots : backShots
   );
-  if ((notOutReason === 'outside_off_impact' || notOutReason === 'bat_first') && shot === 'no_shot') {
+  if (notOutReason === 'outside_off_impact' && shot === 'no_shot') {
     shot = 'forward_defence';
   }
 
@@ -457,15 +456,12 @@ function solveForTarget(ctx: {
       case 'outside_off_impact':
         targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + 0.03, HALF_STUMP_WIDTH + marginPad + 0.15);
         break;
-      case 'bat_first':
-        targetStumpsX = randRange(rng, -0.06, 0.06);
-        break;
     }
   }
 
-  const batFirst = !missesBody && targetTruth === 'NOT_OUT' && notOutReason === 'bat_first';
-  const batAfterPad = !missesBody && !batFirst && randBool(rng, 0.08);
-  const hasEdge = batFirst || batAfterPad;
+  const batFirst = false;
+  const batAfterPad = false;
+  const hasEdge = false;
   const edgeDeflection = hasEdge
     ? {
         x: (randBool(rng, 0.5) ? 1 : -1) * (difficulty === 'easy' ? 0.9 : 0.35),
