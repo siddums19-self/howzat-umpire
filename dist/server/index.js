@@ -448,16 +448,16 @@ statsRouter.post("/streak", async (req, res) => {
     res.status(500).json({ error: "Failed to save streak" });
   }
 });
-statsRouter.get("/leaderboard", async (_req, res) => {
+statsRouter.get("/leaderboard", async (req, res) => {
   try {
-    const db = getDb();
-    const now = Date.now();
-    const [daily, weekly, monthly] = await Promise.all([
-      db.getTopStreaks(new Date(now - 864e5).toISOString(), 10),
-      db.getTopStreaks(new Date(now - 7 * 864e5).toISOString(), 10),
-      db.getTopStreaks(new Date(now - 30 * 864e5).toISOString(), 10)
-    ]);
-    res.json({ daily, weekly, monthly });
+    const rawPeriod = String(req.query.period ?? "daily");
+    const period = rawPeriod === "monthly" || rawPeriod === "weekly" ? rawPeriod : "daily";
+    const validPitches = /* @__PURE__ */ new Set(["green", "dusty", "bouncy", "flat"]);
+    const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : "green";
+    const days = period === "monthly" ? 30 : period === "weekly" ? 7 : 1;
+    const sinceIso = new Date(Date.now() - days * 864e5).toISOString();
+    const entries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    res.json({ period, pitch, entries });
   } catch (err) {
     console.error("[Stats] GET /leaderboard error:", err);
     res.status(500).json({ error: "Failed to load leaderboard" });
@@ -1108,10 +1108,10 @@ function simulateDelivery(params) {
 
 // src/shared/generator.ts
 var BOWLER_POOL = [
-  { name: "R. Kalyan", arm: "right", style: "fast", isSpinner: false },
+  { name: "M. Siddu", arm: "right", style: "fast", isSpinner: false },
   { name: "M. Vance", arm: "left", style: "fast", isSpinner: false },
   { name: "T. Sterling", arm: "right", style: "fast_medium", isSpinner: false },
-  { name: "M. Siddu", arm: "right", style: "medium_fast", isSpinner: false },
+  { name: "R. Kalyan", arm: "right", style: "medium_fast", isSpinner: false },
   { name: "D. Morales", arm: "left", style: "medium_fast", isSpinner: false },
   { name: "A. Perera", arm: "right", style: "off_spin", isSpinner: true },
   { name: "K. Thorne", arm: "left", style: "off_spin", isSpinner: true },
@@ -1753,7 +1753,7 @@ var MultiplayerServer = class {
       };
       room.players.push(player);
       this.clientRoom.set(ws, { roomCode: code, playerId: userId });
-      this.updatePrivateLobbyTimers(room);
+      this.updatePrivateLobbyTimers(room, true);
       this.broadcastRoomState(room);
       return;
     }
@@ -1915,7 +1915,7 @@ var MultiplayerServer = class {
     room.soloCloseAt = void 0;
     room.autoStartAt = void 0;
   }
-  updatePrivateLobbyTimers(room) {
+  updatePrivateLobbyTimers(room, resetAutoStart = false) {
     if (!room.isPrivate || room.state !== "lobby") return;
     const activeCount = room.players.filter((p) => !p.isBot && !p.disconnected).length;
     if (activeCount < 2) {
@@ -1947,6 +1947,10 @@ var MultiplayerServer = class {
         clearTimeout(room.soloTimer);
         room.soloTimer = void 0;
         room.soloCloseAt = void 0;
+      }
+      if (resetAutoStart && room.autoStartTimer) {
+        clearTimeout(room.autoStartTimer);
+        room.autoStartTimer = void 0;
       }
       if (!room.autoStartTimer) {
         room.autoStartAt = Date.now() + 75e3;

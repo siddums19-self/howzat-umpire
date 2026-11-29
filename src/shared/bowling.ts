@@ -15,7 +15,7 @@ export function bowlerTypeLabel(b: BowlerProfile): string {
     case 'fast_medium':
       return `${arm} fast-medium`;
     case 'medium_fast':
-      return `${arm} seam`;
+      return `${arm} medium-fast`;
     case 'off_spin':
       return b.arm === 'right' ? 'Right-arm off-spin' : 'Left-arm orthodox spin';
     case 'leg_spin':

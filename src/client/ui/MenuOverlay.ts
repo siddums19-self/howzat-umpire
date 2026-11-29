@@ -906,14 +906,49 @@ export class MenuOverlay {
     });
   }
 
-  private async renderLeaderboard(): Promise<void> {
+  private async renderLeaderboard(
+    period: 'daily' | 'weekly' | 'monthly' = 'daily',
+    pitch: PitchType = 'green'
+  ): Promise<void> {
+    const pitches: PitchType[] = ['green', 'dusty', 'bouncy', 'flat'];
+    const pitchColors: Record<PitchType, string> = {
+      green: '#8a9a5c',
+      dusty: '#cdb07c',
+      bouncy: '#d7c79a',
+      flat: '#bfa373',
+    };
     this.el.innerHTML = `
       <div class="menu-card">
         <h2 class="menu-title">🏆 Top 10 Streaks</h2>
-        <div id="lb-rows" style="font-size:13px;min-height:120px;max-height:58vh;overflow:auto;">Loading...</div>
+        <div class="lb-seg">
+          <button class="lb-seg-btn ${period === 'daily' ? 'active' : ''}" data-lb="daily">Daily</button>
+          <button class="lb-seg-btn ${period === 'weekly' ? 'active' : ''}" data-lb="weekly">Weekly</button>
+          <button class="lb-seg-btn ${period === 'monthly' ? 'active' : ''}" data-lb="monthly">Monthly</button>
+        </div>
+        <div class="pitch-chips">
+          ${pitches
+            .map(
+              (p) =>
+                `<button class="pitch-chip ${pitch === p ? 'active' : ''}" data-lbp="${p}">
+                  <span class="pitch-dot" style="background:${pitchColors[p]}"></span>${p}
+                </button>`
+            )
+            .join('')}
+        </div>
+        <div id="lb-rows" style="font-size:13px;min-height:120px;max-height:48vh;overflow:auto;">Loading...</div>
         <button class="menu-btn secondary" id="btn-lb-back">Back</button>
       </div>
     `;
+    this.el.querySelectorAll('[data-lb]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly', pitch);
+      });
+    });
+    this.el.querySelectorAll('[data-lbp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void this.renderLeaderboard(period, btn.getAttribute('data-lbp') as PitchType);
+      });
+    });
     document.getElementById('btn-lb-back')?.addEventListener('click', () => {
       this.screen = 'home';
       this.render();
@@ -922,26 +957,27 @@ export class MenuOverlay {
     const rowsEl = document.getElementById('lb-rows');
     if (!rowsEl) return;
     try {
-      const data = await ApiClient.getStreakLeaderboard();
-      const renderSection = (title: string, list: typeof data.daily) => {
-        const body =
-          list.length === 0
-            ? `<div style="opacity:0.65;font-size:12px;padding:4px 0 8px;">No streaks yet.</div>`
-            : list
-                .map(
-                  (e, i) =>
-                    `<div class="stat-box" style="display:flex;justify-content:space-between;margin-bottom:4px;padding:5px 9px;">
-                      <span>#${i + 1} <strong>${e.name}</strong> <span style="opacity:0.7;font-size:11px;">(${e.pitch})</span>${e.isGuest ? ' (G)' : ''}</span>
-                      <span>🔥 ${e.streak} · ${e.points} pts</span>
-                    </div>`
-                )
-                .join('');
-        return `<div style="font-weight:800;font-size:13px;color:#fbbf24;margin:8px 0 4px;">${title}</div>${body}`;
-      };
-      rowsEl.innerHTML =
-        renderSection('Daily Top 10', data.daily) +
-        renderSection('Weekly Top 10', data.weekly) +
-        renderSection('Monthly Top 10', data.monthly);
+      const data = await ApiClient.getStreakLeaderboard(period, pitch);
+      if (data.entries.length === 0) {
+        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No ${pitch}-pitch streaks for ${period} yet.</div>`;
+      } else {
+        rowsEl.innerHTML = `
+          <div style="display:grid;grid-template-columns:34px 1fr 64px 64px;gap:6px;font-size:11px;font-weight:800;opacity:0.7;padding:4px 8px;">
+            <span>#</span><span>Name</span><span style="text-align:right;">Streak</span><span style="text-align:right;">Points</span>
+          </div>
+          ${data.entries
+            .map(
+              (e, i) =>
+                `<div class="stat-box" style="display:grid;grid-template-columns:34px 1fr 64px 64px;gap:6px;align-items:center;margin-bottom:4px;padding:6px 8px;">
+                  <span>#${i + 1}</span>
+                  <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
+                  <span style="text-align:right;">${e.streak}</span>
+                  <span style="text-align:right;">${e.points}</span>
+                </div>`
+            )
+            .join('')}
+        `;
+      }
     } catch {
       rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">Could not reach server leaderboard.</div>`;
     }

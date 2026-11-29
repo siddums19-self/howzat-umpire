@@ -119,16 +119,16 @@ statsRouter.post('/streak', async (req, res) => {
   }
 });
 
-statsRouter.get('/leaderboard', async (_req, res) => {
+statsRouter.get('/leaderboard', async (req, res) => {
   try {
-    const db = getDb();
-    const now = Date.now();
-    const [daily, weekly, monthly] = await Promise.all([
-      db.getTopStreaks(new Date(now - 86_400_000).toISOString(), 10),
-      db.getTopStreaks(new Date(now - 7 * 86_400_000).toISOString(), 10),
-      db.getTopStreaks(new Date(now - 30 * 86_400_000).toISOString(), 10),
-    ]);
-    res.json({ daily, weekly, monthly });
+    const rawPeriod = String(req.query.period ?? 'daily');
+    const period = rawPeriod === 'monthly' || rawPeriod === 'weekly' ? rawPeriod : 'daily';
+    const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
+    const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : 'green';
+    const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1;
+    const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
+    const entries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    res.json({ period, pitch, entries });
   } catch (err) {
     console.error('[Stats] GET /leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load leaderboard' });

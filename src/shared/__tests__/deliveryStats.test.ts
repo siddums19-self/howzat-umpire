@@ -71,7 +71,7 @@ describe('Bowler types, variations and lengths', () => {
     expect(labels).toContain('Left-arm wrist spin (chinaman)');
     expect(labels).toContain('Right-arm off-spin');
     expect(labels).toContain('Left-arm orthodox spin');
-    expect(labels).toContain('Right-arm seam');
+    expect(labels).toContain('Right-arm medium-fast');
     expect(labels).toContain('Right-arm fast-medium');
     const offie = BOWLER_POOL.find((b) => b.style === 'off_spin' && b.arm === 'right')!;
     const rng = mulberry32(5);

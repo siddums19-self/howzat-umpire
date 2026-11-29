@@ -28,10 +28,10 @@ import {
 } from './types';
 
 export const BOWLER_POOL: readonly BowlerProfile[] = [
-  { name: 'R. Kalyan', arm: 'right', style: 'fast', isSpinner: false },
+  { name: 'M. Siddu', arm: 'right', style: 'fast', isSpinner: false },
   { name: 'M. Vance', arm: 'left', style: 'fast', isSpinner: false },
   { name: 'T. Sterling', arm: 'right', style: 'fast_medium', isSpinner: false },
-  { name: 'M. Siddu', arm: 'right', style: 'medium_fast', isSpinner: false },
+  { name: 'R. Kalyan', arm: 'right', style: 'medium_fast', isSpinner: false },
   { name: 'D. Morales', arm: 'left', style: 'medium_fast', isSpinner: false },
   { name: 'A. Perera', arm: 'right', style: 'off_spin', isSpinner: true },
   { name: 'K. Thorne', arm: 'left', style: 'off_spin', isSpinner: true },

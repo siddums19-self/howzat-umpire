@@ -252,7 +252,7 @@ export class MultiplayerServer {
       };
       room.players.push(player);
       this.clientRoom.set(ws, { roomCode: code, playerId: userId });
-      this.updatePrivateLobbyTimers(room);
+      this.updatePrivateLobbyTimers(room, true);
       this.broadcastRoomState(room);
       return;
     }
@@ -430,7 +430,7 @@ export class MultiplayerServer {
     room.autoStartAt = undefined;
   }
 
-  private updatePrivateLobbyTimers(room: Room): void {
+  private updatePrivateLobbyTimers(room: Room, resetAutoStart = false): void {
     if (!room.isPrivate || room.state !== 'lobby') return;
     const activeCount = room.players.filter((p) => !p.isBot && !p.disconnected).length;
     if (activeCount < 2) {
@@ -462,6 +462,10 @@ export class MultiplayerServer {
         clearTimeout(room.soloTimer);
         room.soloTimer = undefined;
         room.soloCloseAt = undefined;
+      }
+      if (resetAutoStart && room.autoStartTimer) {
+        clearTimeout(room.autoStartTimer);
+        room.autoStartTimer = undefined;
       }
       if (!room.autoStartTimer) {
         room.autoStartAt = Date.now() + 75_000;
