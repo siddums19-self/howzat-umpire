@@ -448,7 +448,8 @@ export class MenuOverlay {
 
     const modeEl = document.getElementById('qp-mode') as HTMLSelectElement | null;
     const oversEl = document.getElementById('qp-overs') as HTMLSelectElement | null;
-    const syncOversState = () => {
+    const diffEl = document.getElementById('qp-diff') as HTMLSelectElement | null;
+    const syncModeState = () => {
       if (!modeEl || !oversEl) return;
       const isStreak = modeEl.value === 'streak';
       if (isStreak) {
@@ -456,6 +457,12 @@ export class MenuOverlay {
         oversEl.disabled = true;
         oversEl.style.opacity = '0.45';
         oversEl.style.cursor = 'not-allowed';
+        if (diffEl) {
+          diffEl.value = 'realistic';
+          diffEl.disabled = true;
+          diffEl.style.opacity = '0.45';
+          diffEl.style.cursor = 'not-allowed';
+        }
       } else {
         oversEl.innerHTML = `
           <option value="1">1 Over (6 balls)</option>
@@ -465,10 +472,15 @@ export class MenuOverlay {
         oversEl.disabled = false;
         oversEl.style.opacity = '1';
         oversEl.style.cursor = 'pointer';
+        if (diffEl) {
+          diffEl.disabled = false;
+          diffEl.style.opacity = '1';
+          diffEl.style.cursor = 'pointer';
+        }
       }
     };
-    modeEl?.addEventListener('change', syncOversState);
-    syncOversState();
+    modeEl?.addEventListener('change', syncModeState);
+    syncModeState();
 
     document.getElementById('btn-start-qp')?.addEventListener('click', () => {
       const streakMode = (document.getElementById('qp-mode') as HTMLSelectElement).value === 'streak';
@@ -478,7 +490,7 @@ export class MenuOverlay {
         pitch: (document.getElementById('qp-pitch') as HTMLSelectElement).value as PitchType,
         format: (document.getElementById('qp-format') as HTMLSelectElement).value as MatchFormat,
         overs: (oversVal === 1 || oversVal === 3 || oversVal === 5 ? oversVal : 1) as 1 | 3 | 5,
-        difficulty: (document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty,
+        difficulty: streakMode ? 'realistic' : ((document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty),
         camera: (document.getElementById('qp-cam') as HTMLSelectElement).value as CameraView,
         callMode: (document.getElementById('qp-calls') as HTMLSelectElement).value as CallMode,
         streakMode,

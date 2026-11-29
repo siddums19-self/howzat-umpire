@@ -965,10 +965,14 @@ function renderHud(caption = ''): void {
                     .join('')}
                 </div>`
               : `${tabsHtml}<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakLbPitch}-pitch streaks for ${streakPeriod} yet.</div>`;
+        const reasonHtml = currentVerdict
+          ? `<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-top:5px;">Last ball: ${currentVerdict.reason}</div>${movementHtml()}`
+          : '';
         centerHtml = `
           <div class="result-card" style="min-width:290px;">
             <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
             <div>Best Streak: <strong>${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
+            ${reasonHtml}
             ${formHtml}
             ${lbHtml}
           </div>
