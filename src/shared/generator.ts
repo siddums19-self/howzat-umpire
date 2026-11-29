@@ -579,6 +579,9 @@ function solveForTarget(ctx: {
   let verdict = evaluateLBW(sim, params);
 
   if (missesBody) {
+    // Always match the wide guideline to the side of the stumps the ball actually passed
+    const actualOffSide = sim.stumpsPos.x * legSign <= 0;
+    wideLineX = actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
     verdict = {
       truth: wideUmpiresCall ? 'UMPIRES_CALL' : isWide ? 'WIDE' : 'FAIR',
       pitching: 'outside_off',

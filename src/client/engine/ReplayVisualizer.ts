@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH, WIDE_OFF_OFFSET } from '@shared/constants';
+import { BALL_RADIUS, HALF_STUMP_WIDTH, PITCH_LENGTH, WIDE_LEG_OFFSET, WIDE_OFF_OFFSET } from '@shared/constants';
 import { BatsmanHand, LbwVerdict, SimulationResult, TrajectorySample } from '@shared/types';
 
 function makeLabelSprite(text: string, color: string): THREE.Sprite {
@@ -66,7 +66,9 @@ export class ReplayVisualizer {
     this.group.visible = true;
 
     if (verdict.missesBody) {
-      const wx = verdict.wideLineX ?? WIDE_OFF_OFFSET;
+      const legSign = batsmanHand === 'right' ? 1 : -1;
+      const actualOffSide = sim.stumpsPos.x * legSign <= 0;
+      const wx = verdict.wideLineX ?? (actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET);
       const wideLine = new THREE.Mesh(
         new THREE.PlaneGeometry(0.06, 2.6),
         new THREE.MeshBasicMaterial({
