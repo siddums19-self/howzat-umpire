@@ -113,20 +113,41 @@ export class ReplayVisualizer {
       return tmpC.copy(sky).lerp(deep, Math.min(1, (dev - 0.1) / 0.15));
     }, 1);
 
-    // 3. Faint dashed natural line (where the ball would have gone without movement)
+    // 3. Thick dashed natural line (where the ball would have gone without movement)
     const natPts = nat.map((n) => new THREE.Vector3(n.pos.x, n.pos.y, n.pos.z));
     if (natPts.length >= 2) {
-      const natGeo = new THREE.BufferGeometry().setFromPoints(natPts);
-      const natMat = new THREE.LineDashedMaterial({
-        color: 0xe2e8f0,
-        dashSize: 0.22,
-        gapSize: 0.16,
-        transparent: true,
-        opacity: 0.8,
-      });
-      const natLine = new THREE.Line(natGeo, natMat);
-      natLine.computeLineDistances();
-      this.group.add(natLine);
+      const natClean: THREE.Vector3[] = [];
+      for (const p of natPts) if (!natClean.length || natClean[natClean.length - 1].distanceToSquared(p) > 1e-6) natClean.push(p);
+      if (natClean.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(natClean, false, 'centripetal');
+        const totalLen = curve.getLength();
+        const dashLen = 0.24;
+        const stepLen = 0.42;
+        const count = Math.max(1, Math.floor(totalLen / stepLen));
+        const dashGeo = new THREE.CylinderGeometry(BALL_RADIUS * 0.24, BALL_RADIUS * 0.24, dashLen, 8);
+        dashGeo.rotateX(Math.PI / 2);
+        const dashMat = new THREE.MeshBasicMaterial({
+          color: 0xf1f5f9,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const dashes = new THREE.InstancedMesh(dashGeo, dashMat, count);
+        const dummy = new THREE.Object3D();
+        const pt = new THREE.Vector3();
+        const tan = new THREE.Vector3();
+        for (let i = 0; i < count; i++) {
+          const u = Math.min(1, ((i + 0.5) * stepLen) / Math.max(0.01, totalLen));
+          curve.getPointAt(u, pt);
+          curve.getTangentAt(u, tan);
+          dummy.position.copy(pt);
+          dummy.lookAt(pt.clone().add(tan));
+          dummy.updateMatrix();
+          dashes.setMatrixAt(i, dummy.matrix);
+        }
+        dashes.instanceMatrix.needsUpdate = true;
+        dashes.renderOrder = 3;
+        this.group.add(dashes);
+      }
     }
 
     // 4. Predicted path from impact to the stumps (thick blue)
@@ -155,6 +176,19 @@ export class ReplayVisualizer {
     this.group.add(impactMarker);
     this.impactMarker = impactMarker;
     this.impactT = sim.impactTime;
+
+    if (verdict.batFirst || verdict.batAfterPad) {
+      const edgeMarker = new THREE.Mesh(
+        new THREE.TorusGeometry(BALL_RADIUS * 1.8, BALL_RADIUS * 0.25, 10, 24),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+      );
+      edgeMarker.position.set(
+        sim.impactPos.x,
+        sim.impactPos.y,
+        verdict.batFirst ? sim.impactPos.z + 0.18 : sim.impactPos.z - 0.05
+      );
+      this.group.add(edgeMarker);
+    }
 
     const stumpsBall = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS * 1.15, 18, 14),

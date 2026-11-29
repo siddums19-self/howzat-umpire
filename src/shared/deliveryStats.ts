@@ -14,6 +14,8 @@ export interface DeliveryStats {
   airDeg: number;
   pitchLabel: 'Seam' | 'Spin';
   pitchDeg: number;
+  /** Vertical rise angle off the pitch in degrees (0 on full toss). */
+  bounceDeg: number;
   fullToss: boolean;
 }
 
@@ -40,6 +42,7 @@ export function computeDeliveryStats(params: DeliveryParams, sim: SimulationResu
 
   let airDeg: number;
   let pitchDeg = 0;
+  let bounceDeg = 0;
   const fullToss = sim.bounceTime == null || sim.bouncePos == null;
   if (fullToss) {
     airDeg = heading(sampleAt(sim.samples, sim.impactTime - 0.005).vel) - start;
@@ -53,6 +56,7 @@ export function computeDeliveryStats(params: DeliveryParams, sim: SimulationResu
     const pr = params.paceRetention;
     const after = heading({ x: vIn.x * pr + params.seamDeviation + params.spinDeviation, z: vIn.z * pr });
     pitchDeg = after - before;
+    bounceDeg = (Math.atan2(Math.abs(vIn.y) * params.restitution, -vIn.z * pr) * 180) / Math.PI;
   }
   const round = (x: number) => Math.round(x * 10) / 10 || 0;
   return {
@@ -61,6 +65,7 @@ export function computeDeliveryStats(params: DeliveryParams, sim: SimulationResu
     airDeg: round(airDeg * legSign),
     pitchLabel: spin ? 'Spin' : 'Seam',
     pitchDeg: round(pitchDeg * legSign),
+    bounceDeg: round(bounceDeg),
     fullToss,
   };
 }
