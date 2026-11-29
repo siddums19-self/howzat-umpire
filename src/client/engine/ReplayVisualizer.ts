@@ -159,6 +159,7 @@ export class ReplayVisualizer {
 
     // 5. Markers: pitching, impact, and translucent ball at stumps (revealed as the ball passes)
     this.pitchMarker = null;
+    this.bounceT = 0;
     if (sim.bouncePos) {
       const pitchMarker = new THREE.Mesh(
         new THREE.CylinderGeometry(BALL_RADIUS * 1.6, BALL_RADIUS * 1.6, 0.006, 20),
@@ -191,6 +192,28 @@ export class ReplayVisualizer {
     this.group.add(stumpsBall);
     this.stumpsBall = stumpsBall;
     this.endT = sim.predictedSamples.length ? sim.predictedSamples[sim.predictedSamples.length - 1].t : sim.impactTime;
+
+    // 6. Offside Hawk-Eye status card (PITCHING / IMPACT / WICKETS) — LBW only
+    if (!verdict.missesBody) {
+      const offSign = batsmanHand === 'right' ? -1 : 1;
+      const cardCanvas = document.createElement('canvas');
+      cardCanvas.width = 512;
+      cardCanvas.height = 280;
+      const cardTex = new THREE.CanvasTexture(cardCanvas);
+      cardTex.colorSpace = THREE.SRGBColorSpace;
+      const cardSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: cardTex, transparent: true, depthTest: false })
+      );
+      cardSprite.scale.set(0.95, 0.52, 1);
+      cardSprite.position.set(offSign * 0.72, 0.58, 2.8);
+      cardSprite.renderOrder = 6;
+      this.group.add(cardSprite);
+      this.lbwCardCanvas = cardCanvas;
+      this.lbwCardTex = cardTex;
+      this.lbwCardVerdict = verdict;
+      this.lbwCardStage = -1;
+    }
+
     this.setProgress(0, 99);
   }
 
@@ -200,6 +223,10 @@ export class ReplayVisualizer {
   private pitchMarker: THREE.Mesh | null = null;
   private impactMarker: THREE.Mesh | null = null;
   private stumpsBall: THREE.Mesh | null = null;
+  private lbwCardCanvas: HTMLCanvasElement | null = null;
+  private lbwCardTex: THREE.CanvasTexture | null = null;
+  private lbwCardVerdict: LbwVerdict | null = null;
+  private lbwCardStage = -1;
   private bounceT = 0;
   private impactT = 0;
   private endT = 0;
@@ -265,6 +292,133 @@ export class ReplayVisualizer {
     if (this.pitchMarker) this.pitchMarker.visible = t >= this.bounceT;
     if (this.impactMarker) this.impactMarker.visible = t >= this.impactT;
     if (this.stumpsBall) this.stumpsBall.visible = t >= this.endT - 1e-3;
+    this.updateLbwCard(t);
+  }
+
+  private updateLbwCard(t: number): void {
+    if (!this.lbwCardCanvas || !this.lbwCardTex || !this.lbwCardVerdict) return;
+    const v = this.lbwCardVerdict;
+    const isFullToss = v.pitching === 'full_toss';
+    const showPitched = !isFullToss && t >= this.bounceT;
+    const showImpact = t >= this.impactT;
+    const showWickets = t >= this.endT - 1e-3;
+    const stage = (showPitched ? 1 : 0) | (showImpact ? 2 : 0) | (showWickets ? 4 : 0);
+    if (stage === this.lbwCardStage) return;
+    this.lbwCardStage = stage;
+
+    const pitchLabel =
+      v.pitching === 'in_line'
+        ? 'IN LINE'
+        : v.pitching === 'full_toss'
+          ? 'FULL TOSS'
+          : v.pitching === 'outside_off'
+            ? 'OUTSIDE OFF'
+            : 'OUTSIDE LEG';
+    const pitchColor =
+      v.pitching === 'in_line' || v.pitching === 'full_toss'
+        ? '#ef4444'
+        : v.pitching === 'outside_off'
+          ? '#f59e0b'
+          : '#22c55e';
+
+    const impactLabel =
+      v.impact === 'in_line'
+        ? 'IN LINE'
+        : v.impact === 'umpires_call'
+          ? "UMPIRE'S CALL"
+          : v.impact === 'outside_off'
+            ? v.shotOffered
+              ? 'OUTSIDE OFF'
+              : 'NO SHOT · OFF'
+            : 'OUTSIDE LEG';
+    const impactColor =
+      v.impact === 'in_line' || (v.impact === 'outside_off' && !v.shotOffered)
+        ? '#ef4444'
+        : v.impact === 'umpires_call'
+          ? '#f59e0b'
+          : '#22c55e';
+
+    const wicketsLabel =
+      v.wickets === 'hitting' ? 'HITTING' : v.wickets === 'umpires_call' ? "UMPIRE'S CALL" : 'MISSING';
+    const wicketsColor =
+      v.wickets === 'hitting' ? '#ef4444' : v.wickets === 'umpires_call' ? '#f59e0b' : '#22c55e';
+
+    const rows = [
+      { title: 'PITCHED', active: showPitched, value: pitchLabel, color: pitchColor },
+      { title: 'IMPACT', active: showImpact, value: impactLabel, color: impactColor },
+      { title: 'WICKETS', active: showWickets, value: wicketsLabel, color: wicketsColor },
+    ];
+
+    const ctx = this.lbwCardCanvas.getContext('2d')!;
+    const W = this.lbwCardCanvas.width;
+    const H = this.lbwCardCanvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    // Card background with subtle drop shadow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+    ctx.beginPath();
+    ctx.roundRect(12, 10, W - 24, H - 22, 18);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.beginPath();
+    ctx.roundRect(12, 10, W - 24, H - 22, 18);
+    ctx.stroke();
+
+    // Header strip + top accent bar
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.roundRect(28, 22, 48, 4, 2);
+    ctx.fill();
+
+    ctx.font = 'bold 16px Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('BALL TRACKING', 86, 25);
+
+    const startY = 44;
+    const rowH = (H - startY - 18) / 3;
+    const pillW = 248;
+    const pillX = W - 26 - pillW;
+
+    rows.forEach((row, i) => {
+      const y = startY + i * rowH;
+      const boxY = y + 5;
+      const boxH = rowH - 10;
+
+      // Dark label row container
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(24, boxY, W - 48, boxH, 10);
+      ctx.fill();
+
+      // Left title
+      ctx.font = 'bold 23px Arial, sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = row.active ? '#f8fafc' : '#94a3b8';
+      ctx.fillText(row.title, 40, boxY + boxH / 2);
+
+      // Right colored status pill
+      ctx.fillStyle = row.active ? row.color : 'rgba(51, 65, 85, 0.65)';
+      ctx.beginPath();
+      ctx.roundRect(pillX, boxY + 4, pillW, boxH - 8, 8);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 21px Arial, sans-serif';
+      ctx.fillStyle = row.active ? '#ffffff' : '#94a3b8';
+      ctx.fillText(row.active ? row.value : '—', pillX + pillW / 2, boxY + boxH / 2);
+    });
+
+    this.lbwCardTex.needsUpdate = true;
   }
 
   private buildBands(batsmanHand: BatsmanHand): void {
@@ -354,6 +508,10 @@ export class ReplayVisualizer {
   }
 
   private clear(): void {
+    this.lbwCardCanvas = null;
+    this.lbwCardTex = null;
+    this.lbwCardVerdict = null;
+    this.lbwCardStage = -1;
     while (this.group.children.length > 0) {
       const child = this.group.children[0];
       this.group.remove(child);

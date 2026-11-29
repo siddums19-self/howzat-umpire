@@ -1357,7 +1357,13 @@ function solveForTarget(ctx) {
   const [lenLo, lenHi] = lengthRange(lengthKey, bowler.isSpinner);
   let targetBounceZ = randRange(rng, lenLo, lenHi);
   if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
-  if (realistic && attempt < 4 && lengthKey !== "yorker" && randBool(rng, 0.05)) targetBounceZ = 0.3;
+  const isFullToss = realistic && !missesBody && !(targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") && attempt < 4 && randBool(rng, 0.1);
+  if (isFullToss) {
+    targetBounceZ = 0.25;
+    if (!bowler.isSpinner) {
+      swingAccel = intoSign * randRange(rng, 2.2, 3.6) * damp;
+    }
+  }
   if (missesBody) {
     const offSide = randBool(rng, 0.65);
     const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
