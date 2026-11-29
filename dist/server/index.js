@@ -1359,7 +1359,7 @@ function solveForTarget(ctx) {
   if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
   const isFullToss = realistic && !missesBody && !(targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") && attempt < 4 && randBool(rng, 0.1);
   if (isFullToss) {
-    targetBounceZ = 0.25;
+    targetBounceZ = -0.8;
     if (!bowler.isSpinner) {
       swingAccel = intoSign * randRange(rng, 2.2, 3.6) * damp;
     }
@@ -1419,7 +1419,11 @@ function solveForTarget(ctx) {
     const tB = Math.max(0.15, (releasePos.z - bZ) / speedMs);
     return -(releasePos.y - BALL_RADIUS) / tB - 0.5 * 9.81 * tB;
   };
-  let vy = computeVyForBounceZ(targetBounceZ);
+  const computeVyForFullToss = (targetY) => {
+    const tF = totalFlightTime * 1.12;
+    return (targetY - releasePos.y) / tF + 0.5 * 9.81 * tF;
+  };
+  let vy = isFullToss ? computeVyForFullToss(notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? 0.85 : 0.36) : computeVyForBounceZ(targetBounceZ);
   let params = {
     seed,
     bowler,
@@ -1468,15 +1472,19 @@ function solveForTarget(ctx) {
   }
   const natH = sim.stumpsPos.y;
   const highMin = STUMP_HEIGHT + BALL_RADIUS + (difficulty === "easy" ? BALL_DIAMETER + 0.04 : 0.06);
-  const lowBand = difficulty === "easy" ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
+  const lowBand = isFullToss ? [0.22, STUMP_HEIGHT * 0.86] : difficulty === "easy" ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
   const targetStumpsY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? Math.max(natH, highMin) : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
   for (let iter = 0; iter < 12; iter++) {
     const errX = targetStumpsX - sim.stumpsPos.x;
     const errY = targetStumpsY - sim.stumpsPos.y;
-    if (Math.abs(errX) < 8e-3 && Math.abs(errY) < 0.025) break;
+    if ((!isFullToss || sim.bouncePos === null) && Math.abs(errX) < 8e-3 && Math.abs(errY) < 0.025) break;
     vx += errX / totalFlightTime * 0.75;
     if (sim.bouncePos !== null) {
-      vy -= errY * 1.4;
+      if (isFullToss) {
+        vy += 1.2;
+      } else {
+        vy -= errY * 1.4;
+      }
     } else {
       vy += errY * 1.4;
     }
