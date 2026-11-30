@@ -38,6 +38,8 @@ let matchSettings: MatchSettings = {
 
 let activeCareerAssignment: CareerAssignment | null = null;
 let totalPoints = 0;
+let pendingReplayPoints = 0;
+let pendingReplayCorrect: boolean | null = null;
 let ballsJudged = 0;
 let legalBallsJudged = 0;
 let repeatBallForWide = false;
@@ -620,6 +622,8 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     }
   }
   totalPoints += earnedPoints;
+  pendingReplayPoints = earnedPoints;
+  pendingReplayCorrect = res.correct;
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
   const totalBalls = matchSettings.overs * 6;
@@ -684,6 +688,8 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     uiState = 'replay';
     renderHud();
     scene.startReplay(currentVerdict!, () => {
+      pendingReplayPoints = 0;
+      pendingReplayCorrect = null;
       audio.playResultStinger(res.correct);
       if (mpActive) {
         uiState = 'result';
@@ -805,8 +811,13 @@ function scoringPopupHtml(): string {
 }
 
 function renderHud(caption = ''): void {
-  scene.updateScoreboard(overBallText(), totalPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
-  const accuracy = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
+  const hidePending = uiState === 'drs_intro' || uiState === 'replay';
+  const shownPoints = hidePending ? totalPoints - pendingReplayPoints : totalPoints;
+  const shownJudged = hidePending && pendingReplayCorrect !== null ? Math.max(0, ballsJudged - 1) : ballsJudged;
+  const shownCorrect = hidePending && pendingReplayCorrect === true ? Math.max(0, correctCount - 1) : correctCount;
+  const shownStreak = hidePending && pendingReplayCorrect === true ? Math.max(0, currentStreak - 1) : currentStreak;
+  scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
+  const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
   const totalBalls = matchSettings.overs * 6;
   const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
   const isPortrait = window.innerHeight > window.innerWidth;
@@ -1070,11 +1081,11 @@ function renderHud(caption = ''): void {
     }
   }
   const mpBoardHtml = mpActive
-    ? `<div class="hud-pill" style="font-size:11px;min-width:140px;pointer-events:auto;">
+    ? `<div class="hud-pill hud-mp-board" style="font-size:11px;min-width:140px;pointer-events:auto;">
         ${mpRoomCode ? `<div style="font-weight:800;color:#fbbf24;margin-bottom:3px;">Room: ${mpRoomCode}</div>` : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;gap:6px;">
           <span style="font-weight:800;">Leaderboard</span>
-          ${mpPlayers.length > 3 ? `<button id="btn-toggle-mp-board" style="padding:2px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.12);color:#fff;font-size:10px;cursor:pointer;">${mpBoardExpanded ? 'Minimize' : `Expand (${mpPlayers.length})`}</button>` : ''}
+          ${mpPlayers.length > 3 ? `<button id="btn-toggle-mp-board" aria-label="${mpBoardExpanded ? 'Collapse leaderboard' : 'Expand leaderboard'}" style="width:20px;height:20px;padding:0;line-height:18px;text-align:center;border-radius:5px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.14);color:#fff;font-size:13px;font-weight:800;cursor:pointer;">${mpBoardExpanded ? '−' : '+'}</button>` : ''}
         </div>
         ${visibleBoardPlayers
           .map(({ p, rank }) => {
@@ -1097,16 +1108,18 @@ function renderHud(caption = ''): void {
 
   hud.innerHTML = `
     <div class="hud-top">
-      <div class="hud-pill">
-        <div><strong>Pts:</strong> ${totalPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${currentStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Over:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
+      <div class="hud-pill hud-stats">
+        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Over:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
-      <div style="display:flex;gap:8px;align-items:flex-start;">
+      <div class="hud-top-right">
         ${mpBoardHtml}
-        ${uiState === 'ready' || uiState === 'result' ? `<button id="btn-scoring-help" class="hud-home" aria-label="Scoring Rules" title="Scoring Rules">?</button>` : ''}
-        <button id="btn-home" class="hud-home" aria-label="Home" title="Home">🏠</button>
-        ${appSettings.showFps ? `<div class="hud-pill" id="fps-meter">${fpsText}</div>` : ''}
+        <div class="hud-top-actions">
+          ${uiState === 'ready' || uiState === 'result' ? `<button id="btn-scoring-help" class="hud-home" aria-label="Scoring Rules" title="Scoring Rules">?</button>` : ''}
+          <button id="btn-home" class="hud-home" aria-label="Home" title="Home">🏠</button>
+          ${appSettings.showFps ? `<div class="hud-pill" id="fps-meter">${fpsText}</div>` : ''}
+        </div>
       </div>
     </div>
     <div class="hud-center">

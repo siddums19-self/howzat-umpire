@@ -750,7 +750,7 @@ export class MenuOverlay {
       this.el.innerHTML = `
         <div class="menu-card">
           <h2 class="menu-title">Multiplayer</h2>
-          <p class="menu-sub">Enter your name, then choose Join or Create (max 8 private / 10 random).</p>
+          <p class="menu-sub">Enter your name, then choose Join, Create, or Online Random (max 8 private / 10 random).</p>
           ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
           <div class="form-group">
             <label>Your Player Name (unique in room)</label>
@@ -760,6 +760,8 @@ export class MenuOverlay {
             <button class="menu-btn success" id="btn-mp-go-join" style="margin:0;">Join Room</button>
             <button class="menu-btn" id="btn-mp-go-create" style="margin:0;">Create Room</button>
           </div>
+          <button class="menu-btn success" id="btn-mp-random" style="margin-top:8px;">Online Random (3 Overs · LBW &amp; Wides)</button>
+          ${this.mpQueueStatus ? `<div style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
           <button class="menu-btn secondary" id="btn-mp-back">Back</button>
         </div>
       `;
@@ -790,6 +792,11 @@ export class MenuOverlay {
         if (!saveAndValidateName()) return;
         this.mpStep = 'create';
         this.render();
+      });
+      document.getElementById('btn-mp-random')?.addEventListener('click', async () => {
+        if (!saveAndValidateName()) return;
+        await this.ensureMpClient();
+        this.mpClient?.joinRandom(this.mpPlayerName);
       });
       document.getElementById('btn-mp-back')?.addEventListener('click', () => {
         this.mpError = '';
@@ -843,13 +850,8 @@ export class MenuOverlay {
     this.el.innerHTML = `
       <div class="menu-card">
         <h2 class="menu-title">Create Room</h2>
-        <p class="menu-sub">Playing as <strong>${this.mpPlayerName}</strong> · Max 8 private / 10 random</p>
+        <p class="menu-sub">Playing as <strong>${this.mpPlayerName}</strong> · Max 8 players</p>
         ${this.mpError ? `<div class="err-text">${this.mpError}</div>` : ''}
-        <button class="menu-btn success" id="btn-mp-random">Online Random (3 Overs · LBW &amp; Wides)</button>
-        ${this.mpQueueStatus ? `<div style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
-
-        <hr style="border-color:rgba(255,255,255,0.1);margin:14px 0;" />
-        <div style="font-weight:700;font-size:13px;margin-bottom:6px;">Create Private Room</div>
         <div class="form-group">
           <label>Room ID (optional, 4-10 chars)</label>
           <input class="form-input" id="mp-create-code" maxlength="10" placeholder="Leave blank to auto-generate" style="text-transform:uppercase;" />
@@ -874,16 +876,10 @@ export class MenuOverlay {
             <option value="lbw_wides" selected>LBW and Wides</option><option value="lbw_only">LBW Only</option>
           </select>
         </div>
-        <button class="menu-btn" id="btn-mp-create">Create Private Room</button>
+        <button class="menu-btn" id="btn-mp-create">Create Room</button>
         <button class="menu-btn secondary" id="btn-mp-step-back">Back</button>
       </div>
     `;
-
-    document.getElementById('btn-mp-random')?.addEventListener('click', async () => {
-      this.mpError = '';
-      await this.ensureMpClient();
-      this.mpClient?.joinRandom(this.mpPlayerName);
-    });
 
     const createCodeInput = document.getElementById('mp-create-code') as HTMLInputElement | null;
     createCodeInput?.addEventListener('input', () => {
