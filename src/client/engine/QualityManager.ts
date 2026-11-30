@@ -14,20 +14,20 @@ export interface QualityConfig {
 const TIER_CONFIGS: Record<QualityTier, QualityConfig> = {
   low: {
     tier: 'low',
-    dprCap: 1.0,
+    dprCap: 1.15,
     shadowsEnabled: false,
     shadowMapSize: 512,
-    antialias: false,
-    crowdMultiplier: 0.4,
+    antialias: true,
+    crowdMultiplier: 0.25,
     postProcessing: false,
   },
   medium: {
     tier: 'medium',
-    dprCap: 1.5,
+    dprCap: 1.65,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     antialias: true,
-    crowdMultiplier: 0.75,
+    crowdMultiplier: 0.7,
     postProcessing: false,
   },
   high: {
@@ -60,12 +60,18 @@ export class QualityManager {
 
   private detectInitialTier(): QualityTier {
     if (typeof navigator === 'undefined') return 'high';
-    const isAndroid = /Android/i.test(navigator.userAgent);
-    if (isAndroid) return 'medium';
-    const isMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const ua = navigator.userAgent;
+    const isAndroid = /Android/i.test(ua);
+    const isIOS = /iPhone|iPad|iPod/i.test(ua);
     const cores = navigator.hardwareConcurrency || 4;
-    if (isMobile) {
-      return cores >= 6 ? 'medium' : 'low';
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+
+    if (isAndroid || isIOS) {
+      // Flagships (e.g. Galaxy S23-S26, iPhone 13-16) start on high for crisp Retina clarity
+      if ((cores >= 8 && dpr >= 2.5) || (isIOS && cores >= 6 && dpr >= 3)) {
+        return 'high';
+      }
+      return isAndroid || cores >= 4 ? 'medium' : 'low';
     }
     return cores >= 4 ? 'high' : 'medium';
   }
@@ -105,7 +111,7 @@ export class QualityManager {
       this.lastSampleTime = nowMs;
 
       if (this.setting === 'auto') {
-        if (this.currentFps < 50) {
+        if (this.currentFps < 35) {
           this.lowFpsSeconds++;
           if (this.lowFpsSeconds >= 3) {
             this.stepDown();
