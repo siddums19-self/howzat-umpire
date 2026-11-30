@@ -1495,7 +1495,7 @@ function solveForTarget(ctx) {
     };
     sim = simulateDelivery(params);
   }
-  if (targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") {
+  if (!missesBody && targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") {
     const desiredBounceX = legSign * (HALF_STUMP_WIDTH + marginPad + 0.05);
     if (sim.bouncePos && sim.bouncePos.x * legSign <= HALF_STUMP_WIDTH + 0.01) {
       vx += (desiredBounceX - sim.bouncePos.x) / Math.max(0.2, sim.bounceTime || 0.35);
@@ -1507,18 +1507,22 @@ function solveForTarget(ctx) {
   if (missesBody) {
     const actualOffSide = sim.stumpsPos.x * legSign <= 0;
     wideLineX = actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
+    const boundary = actualOffSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
+    const dist = Math.abs(sim.stumpsPos.x);
+    const actualUc = wideUmpiresCall && Math.abs(dist - boundary) <= 0.025;
+    const actualWide = !actualUc && dist > boundary;
     verdict = {
-      truth: wideUmpiresCall ? "UMPIRES_CALL" : isWide ? "WIDE" : "FAIR",
+      truth: actualUc ? "UMPIRES_CALL" : actualWide ? "WIDE" : "FAIR",
       pitching: "outside_off",
       impact: "outside_off",
       wickets: "missing",
       batFirst: false,
       batAfterPad: false,
       shotOffered: false,
-      reason: wideUmpiresCall ? "UMPIRE'S CALL \u2014 ball clipped the wide line" : isWide ? "WIDE \u2014 ball passed outside the wide guideline" : "FAIR DELIVERY \u2014 ball passed inside the wide guideline",
-      minMargin: wideUmpiresCall ? 0.01 : 0.15,
+      reason: actualUc ? "UMPIRE'S CALL \u2014 ball clipped the wide line" : actualWide ? "WIDE \u2014 ball passed outside the wide guideline" : "FAIR DELIVERY \u2014 ball passed inside the wide guideline",
+      minMargin: actualUc ? 0.01 : 0.15,
       missesBody: true,
-      isWide,
+      isWide: actualWide,
       wideLineX
     };
   } else {

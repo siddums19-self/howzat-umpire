@@ -594,8 +594,8 @@ function solveForTarget(ctx: {
     sim = simulateDelivery(params);
   }
 
-  // Ensure outside_leg_pitch actually bounces outside leg
-  if (targetTruth === 'NOT_OUT' && notOutReason === 'outside_leg_pitch') {
+  // Ensure outside_leg_pitch actually bounces outside leg (LBW deliveries only)
+  if (!missesBody && targetTruth === 'NOT_OUT' && notOutReason === 'outside_leg_pitch') {
     const desiredBounceX = legSign * (HALF_STUMP_WIDTH + marginPad + 0.05);
     if (sim.bouncePos && sim.bouncePos.x * legSign <= HALF_STUMP_WIDTH + 0.01) {
       vx += (desiredBounceX - sim.bouncePos.x) / Math.max(0.2, sim.bounceTime || 0.35);
@@ -607,25 +607,29 @@ function solveForTarget(ctx: {
   let verdict = evaluateLBW(sim, params);
 
   if (missesBody) {
-    // Always match the wide guideline to the side of the stumps the ball actually passed
+    // Always match the wide guideline and verdict to the ball's actual stump crossing
     const actualOffSide = sim.stumpsPos.x * legSign <= 0;
     wideLineX = actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
+    const boundary = actualOffSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
+    const dist = Math.abs(sim.stumpsPos.x);
+    const actualUc = wideUmpiresCall && Math.abs(dist - boundary) <= 0.025;
+    const actualWide = !actualUc && dist > boundary;
     verdict = {
-      truth: wideUmpiresCall ? 'UMPIRES_CALL' : isWide ? 'WIDE' : 'FAIR',
+      truth: actualUc ? 'UMPIRES_CALL' : actualWide ? 'WIDE' : 'FAIR',
       pitching: 'outside_off',
       impact: 'outside_off',
       wickets: 'missing',
       batFirst: false,
       batAfterPad: false,
       shotOffered: false,
-      reason: wideUmpiresCall
+      reason: actualUc
         ? "UMPIRE'S CALL — ball clipped the wide line"
-        : isWide
+        : actualWide
           ? 'WIDE — ball passed outside the wide guideline'
           : 'FAIR DELIVERY — ball passed inside the wide guideline',
-      minMargin: wideUmpiresCall ? 0.01 : 0.15,
+      minMargin: actualUc ? 0.01 : 0.15,
       missesBody: true,
-      isWide,
+      isWide: actualWide,
       wideLineX,
     };
   } else {
