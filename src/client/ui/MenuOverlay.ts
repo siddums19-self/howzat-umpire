@@ -400,11 +400,13 @@ export class MenuOverlay {
           <div class="form-group">
             <label>Pitch</label>
             <select class="form-select" id="qp-pitch">
+              <option value="" selected>Please select</option>
               <option value="green">Green (Seam)</option>
               <option value="dusty">Dusty (Spin)</option>
               <option value="bouncy">Bouncy</option>
               <option value="flat">Flat</option>
             </select>
+            <div id="qp-pitch-err" style="display:none;color:#f87171;font-size:12px;margin-top:4px;font-weight:600;">Please select a pitch type.</div>
           </div>
           <div class="form-group">
             <label>Format / Kit</label>
@@ -492,12 +494,27 @@ export class MenuOverlay {
     modeEl?.addEventListener('change', syncModeState);
     syncModeState();
 
+    const pitchEl = document.getElementById('qp-pitch') as HTMLSelectElement | null;
+    const pitchErrEl = document.getElementById('qp-pitch-err') as HTMLDivElement | null;
+    pitchEl?.addEventListener('change', () => {
+      if (pitchEl.value) {
+        if (pitchErrEl) pitchErrEl.style.display = 'none';
+        pitchEl.style.borderColor = '';
+      }
+    });
+
     document.getElementById('btn-start-qp')?.addEventListener('click', () => {
+      const pitchVal = (document.getElementById('qp-pitch') as HTMLSelectElement).value;
+      if (!pitchVal) {
+        if (pitchErrEl) pitchErrEl.style.display = 'block';
+        if (pitchEl) pitchEl.style.borderColor = '#ef4444';
+        return;
+      }
       const streakMode = (document.getElementById('qp-mode') as HTMLSelectElement).value === 'streak';
       const oversVal = Number((document.getElementById('qp-overs') as HTMLSelectElement).value);
       const settings: MatchSettings = {
         conditions: (document.getElementById('qp-cond') as HTMLSelectElement).value as Conditions,
-        pitch: (document.getElementById('qp-pitch') as HTMLSelectElement).value as PitchType,
+        pitch: pitchVal as PitchType,
         format: (document.getElementById('qp-format') as HTMLSelectElement).value as MatchFormat,
         overs: (oversVal === 1 || oversVal === 3 || oversVal === 5 ? oversVal : 1) as 1 | 3 | 5,
         difficulty: streakMode ? 'realistic' : ((document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty),

@@ -1086,10 +1086,7 @@ function renderHud(caption = ''): void {
     const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
     bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
   } else if (uiState === 'match_over') {
-    const canPlayAgain =
-      !mpActive &&
-      !activeCareerAssignment &&
-      (!matchSettings.streakMode || streakSubmitted || currentStreak === 0);
+    const canPlayAgain = !mpActive && !activeCareerAssignment;
     const playAgainBtn = canPlayAgain
       ? `<button id="btn-play-again" class="btn btn-primary">Play Again</button>`
       : '';
