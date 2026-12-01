@@ -360,6 +360,10 @@ const menu = new MenuOverlay(
             }
           }, 250);
           renderHud();
+        } else if (t === 'over_deadline' || t === 'your_ball_outcome') {
+          if (typeof msg.overDeadlineAt === 'number' && msg.overDeadlineAt > mpOverDeadlineAt) {
+            mpOverDeadlineAt = msg.overDeadlineAt;
+          }
         } else if (t === 'leaderboard') {
           mpPlayers = (msg.players as MpPlayerSummary[]) ?? mpPlayers;
           renderHud();
@@ -637,18 +641,16 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       ? overrideTime
       : (performance.now() - decisionStartMs) / 1000;
 
-  const drs: DrsOutcome = mpActive
-    ? { reviewed: false, reviewingTeam: null, overturned: false, banner: null, nextDrsState: drsState }
-    : resolveDRS({
-        seed: currentParams.seed,
-        decision,
-        verdict: currentVerdict,
-        drsState,
-      });
+  const drs = resolveDRS({
+    seed: currentParams.seed,
+    decision,
+    verdict: currentVerdict,
+    drsState,
+  });
   drsState = drs.nextDrsState;
   lastDrsOutcome = drs;
 
-  const res = scoreDecision(decision, elapsed, currentVerdict.truth, mpActive ? null : drs);
+  const res = scoreDecision(decision, elapsed, currentVerdict.truth, drs);
   ballsJudged++;
   if (currentVerdict.truth === 'WIDE') {
     repeatBallForWide = true;
@@ -849,7 +851,7 @@ function scoringPopupHtml(): string {
         <li><strong>Fast Call (&le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s):</strong> +5 pts</li>
         <li><strong>Standard Call (${FAST_DECISION_THRESHOLD.toFixed(1)}s – ${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> +3 pts</li>
         <li><strong>Wrong / Time Out:</strong> 0 pts</li>
-        ${mpActive ? '' : '<li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>'}
+        <li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>
         ${mpActive ? '' : '<li><strong>360° Trajectory View:</strong> After replay, drag the screen to rotate around the ball path.</li>'}
         ${widesLine}
         ${streakLine}
@@ -1165,7 +1167,7 @@ function renderHud(caption = ''): void {
     <div class="hud-top">
       <div class="hud-pill hud-stats">
         <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
-        <div style="font-size:12px;opacity:0.8;">${bowlerText}${mpActive ? '' : ` &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1`}</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
       <div class="hud-top-right">

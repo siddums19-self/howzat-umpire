@@ -810,7 +810,8 @@ export class MenuOverlay {
           <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.22);text-align:left;font-size:12px;line-height:1.45;color:#cbd5e1;">
             <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">📋 Multiplayer Rules &amp; Timers</div>
             <ul style="margin:0;padding-left:16px;">
-              <li><strong>Decision (${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> &le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+5 pts</strong> · &gt; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+3 pts</strong> · Wrong/Timeout = 0 pts (No DRS)</li>
+              <li><strong>Decision (${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> &le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+5 pts</strong> · &gt; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+3 pts</strong> · Wrong/Timeout = 0 pts</li>
+              <li><strong>DRS Review:</strong> <strong>+2 pts</strong> if your call stands · <strong>-2 pts</strong> if overturned (adds <strong>+3s</strong> to over timer)</li>
               <li><strong>Over Pace:</strong> <strong>60s per over</strong> (+10s/wide) — unfinished balls are forfeited (<strong>0 pts</strong>) · <strong>3s</strong> next ball · <strong>4s</strong> between overs</li>
             </ul>
           </div>

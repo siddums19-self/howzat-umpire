@@ -531,6 +531,81 @@ function hashSeed(baseSeed, ...parts) {
 function createInitialDrsState() {
   return { battingReviews: 1, fieldingReviews: 1 };
 }
+function isObviousCase(verdict) {
+  if (verdict.truth === "UMPIRES_CALL") return false;
+  if (verdict.batFirst || verdict.batAfterPad) {
+    return verdict.batFirst && verdict.minMargin >= BALL_DIAMETER;
+  }
+  return verdict.minMargin >= BALL_DIAMETER;
+}
+function resolveDRS(input) {
+  const { seed, decision, verdict, drsState } = input;
+  const nextDrsState = { ...drsState };
+  if (decision === null || decision === "WIDE" || decision === "FAIR" || verdict.missesBody || verdict.truth === "WIDE" || verdict.truth === "FAIR") {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (isObviousCase(verdict)) {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  const rng = mulberry32(hashSeed(seed, 202));
+  if (decision !== "NOT_OUT") {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (drsState.fieldingReviews <= 0 || rng() >= 0.4) {
+    return {
+      reviewed: false,
+      reviewingTeam: null,
+      banner: null,
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (verdict.truth === "UMPIRES_CALL") {
+    nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+    return {
+      reviewed: true,
+      reviewingTeam: "fielding",
+      banner: "Umpire's call",
+      overturned: false,
+      nextDrsState
+    };
+  }
+  if (verdict.truth === "OUT") {
+    return {
+      reviewed: true,
+      reviewingTeam: "fielding",
+      banner: "Decision overturned",
+      overturned: true,
+      nextDrsState
+    };
+  }
+  nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+  return {
+    reviewed: true,
+    reviewingTeam: "fielding",
+    banner: "Decision stands",
+    overturned: false,
+    nextDrsState
+  };
+}
 
 // src/shared/bowling.ts
 var V = (v) => ({
@@ -1538,6 +1613,7 @@ var TEAM_JOIN_AUTO_START_MS = 75e3;
 var WS_HEARTBEAT_INTERVAL_MS = 25e3;
 var RANDOM_MATCH_START_DELAY_MS = 5e3;
 var OVER_TRANSITION_MS = 4e3;
+var DRS_EXTRA_TIME_MS = 3e3;
 function parseCookies(raw) {
   if (!raw) return {};
   const out = {};
@@ -2097,7 +2173,24 @@ var MultiplayerServer = class {
   }
   applyPlayerDecision(room, player, delivery, decision, decisionTime) {
     player.answeredBallIndex = delivery.ballIndex;
-    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, null);
+    const drs = resolveDRS({
+      seed: delivery.ballSeed,
+      decision,
+      verdict: delivery.verdict,
+      drsState: player.drsState
+    });
+    player.drsState = drs.nextDrsState;
+    if (!player.isBot && drs.reviewed && room.state === "playing" && room.overDeadlineAt > 0) {
+      room.overDeadlineAt += DRS_EXTRA_TIME_MS;
+      clearTimeout(room.overTimer);
+      const remainingMs = Math.max(0, room.overDeadlineAt - Date.now());
+      room.overTimer = setTimeout(() => this.finishOver(room), remainingMs);
+      this.broadcast(room, {
+        type: "over_deadline",
+        overDeadlineAt: room.overDeadlineAt
+      });
+    }
+    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, drs);
     player.ballsJudged++;
     if (res.correct) player.correct++;
     player.points += res.points;
@@ -2109,7 +2202,8 @@ var MultiplayerServer = class {
         points: res.points,
         correct: res.correct,
         timedOut: res.timedOut,
-        drs: null,
+        drs,
+        overDeadlineAt: room.overDeadlineAt,
         verdict: delivery.verdict
       });
     }

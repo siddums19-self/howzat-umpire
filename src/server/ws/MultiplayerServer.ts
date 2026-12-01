@@ -39,6 +39,8 @@ const WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const RANDOM_MATCH_START_DELAY_MS = 5_000;
 /** 4-second break between overs so all players see "Over Ended" before the next over starts. */
 const OVER_TRANSITION_MS = 4_000;
+/** Extra 3 seconds added to the over clock when a DRS review is triggered. */
+const DRS_EXTRA_TIME_MS = 3_000;
 
 interface OverDelivery {
   ballIndex: number;
@@ -693,7 +695,26 @@ export class MultiplayerServer {
   ): void {
     player.answeredBallIndex = delivery.ballIndex;
 
-    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, null);
+    const drs = resolveDRS({
+      seed: delivery.ballSeed,
+      decision,
+      verdict: delivery.verdict,
+      drsState: player.drsState,
+    });
+    player.drsState = drs.nextDrsState;
+
+    if (!player.isBot && drs.reviewed && room.state === 'playing' && room.overDeadlineAt > 0) {
+      room.overDeadlineAt += DRS_EXTRA_TIME_MS;
+      clearTimeout(room.overTimer);
+      const remainingMs = Math.max(0, room.overDeadlineAt - Date.now());
+      room.overTimer = setTimeout(() => this.finishOver(room), remainingMs);
+      this.broadcast(room, {
+        type: 'over_deadline',
+        overDeadlineAt: room.overDeadlineAt,
+      });
+    }
+
+    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, drs);
     player.ballsJudged++;
     if (res.correct) player.correct++;
     player.points += res.points;
@@ -706,7 +727,8 @@ export class MultiplayerServer {
         points: res.points,
         correct: res.correct,
         timedOut: res.timedOut,
-        drs: null,
+        drs,
+        overDeadlineAt: room.overDeadlineAt,
         verdict: delivery.verdict,
       });
     }
