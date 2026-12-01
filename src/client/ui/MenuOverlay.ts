@@ -17,6 +17,7 @@ import {
 import { QualitySetting } from '../engine/QualityManager';
 import { ApiClient, AuthUser, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
+import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
 import { normalizeRoomCode } from '@shared/multiplayer';
 
 export interface AppSettings {
@@ -75,6 +76,8 @@ export class MenuOverlay {
   private mpError = '';
   private mpPlayerName = '';
   private mpStep: 'choice' | 'join' | 'create' = 'choice';
+  private mpRandomStartAt: number | null = null;
+  private mpRandomTimer = 0;
 
   constructor(callbacks: MenuCallbacks, initialSettings: AppSettings) {
     this.callbacks = callbacks;
@@ -106,7 +109,14 @@ export class MenuOverlay {
   }
 
   public hide(): void {
+    this.clearRandomCountdown();
     this.el.classList.add('hidden');
+  }
+
+  private clearRandomCountdown(): void {
+    window.clearInterval(this.mpRandomTimer);
+    this.mpRandomTimer = 0;
+    this.mpRandomStartAt = null;
   }
 
   public isVisible(): boolean {
@@ -667,6 +677,7 @@ export class MenuOverlay {
       if (t === 'connected') {
         this.mpMyId = String(msg.userId ?? '');
       } else if (t === 'disconnected') {
+        this.clearRandomCountdown();
         this.mpClient = null;
       } else if (t === 'error') {
         this.mpError = String(msg.message ?? 'Error');
@@ -674,11 +685,26 @@ export class MenuOverlay {
       } else if (t === 'matchmaking_status') {
         this.mpQueueStatus = `Searching... (${msg.playersFound}/${msg.maxPlayers ?? 10} players found, max 20s)`;
         if (this.screen === 'multiplayer') this.render();
+      } else if (t === 'random_match_found') {
+        const skew = typeof msg.serverNow === 'number' ? msg.serverNow - Date.now() : 0;
+        this.mpRandomStartAt = typeof msg.startAt === 'number' ? msg.startAt - skew : Date.now() + 5000;
+        const updateStatus = () => {
+          if (!this.mpRandomStartAt) return;
+          const rem = Math.max(0, Math.ceil((this.mpRandomStartAt - Date.now()) / 1000));
+          this.mpQueueStatus = `Match found! Match will start in ${rem}s...`;
+          const el = document.getElementById('mp-queue-status');
+          if (el) el.textContent = this.mpQueueStatus;
+          else if (this.screen === 'multiplayer') this.render();
+        };
+        window.clearInterval(this.mpRandomTimer);
+        updateStatus();
+        this.mpRandomTimer = window.setInterval(updateStatus, 250);
       } else if (t === 'room_state') {
         this.mpRoomCode = String(msg.code ?? '');
         this.mpHostId = String(msg.hostId ?? '');
         this.mpPlayers = (msg.players as MpPlayerSummary[]) ?? [];
         if (msg.isPrivate && msg.state === 'lobby') {
+          const skew = typeof msg.serverNow === 'number' ? msg.serverNow - Date.now() : 0;
           this.hide();
           this.callbacks.onEnterMultiplayerLobby(this.mpClient!, {
             code: this.mpRoomCode,
@@ -686,8 +712,8 @@ export class MenuOverlay {
             myId: this.mpMyId,
             settings: msg.settings as MpRoomSettings,
             players: this.mpPlayers,
-            soloCloseAt: (msg.soloCloseAt as number | null) ?? null,
-            autoStartAt: (msg.autoStartAt as number | null) ?? null,
+            soloCloseAt: typeof msg.soloCloseAt === 'number' ? msg.soloCloseAt - skew : null,
+            autoStartAt: typeof msg.autoStartAt === 'number' ? msg.autoStartAt - skew : null,
           });
         } else if (this.screen === 'multiplayer') {
           this.render();
@@ -697,6 +723,8 @@ export class MenuOverlay {
         this.mpError = String(msg.reason ?? 'Room closed.');
         this.show('multiplayer');
       } else if (t === 'match_start') {
+        this.clearRandomCountdown();
+        this.mpQueueStatus = '';
         const settings = msg.settings as MpRoomSettings;
         const players = (msg.players as MpPlayerSummary[]) ?? [];
         const isPrivate = Boolean(this.mpRoomCode);
@@ -761,7 +789,14 @@ export class MenuOverlay {
             <button class="menu-btn" id="btn-mp-go-create" style="margin:0;">Create Room</button>
           </div>
           <button class="menu-btn success" id="btn-mp-random" style="margin-top:8px;">Online Random (3 Overs · LBW &amp; Wides)</button>
-          ${this.mpQueueStatus ? `<div style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
+          ${this.mpQueueStatus ? `<div id="mp-queue-status" style="font-size:13px;color:#38bdf8;margin-top:6px;">${this.mpQueueStatus}</div>` : ''}
+          <div style="margin-top:12px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.22);text-align:left;font-size:12px;line-height:1.45;color:#cbd5e1;">
+            <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">📋 Multiplayer Rules &amp; Timers</div>
+            <ul style="margin:0;padding-left:16px;">
+              <li><strong>Decision (${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> &le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+5 pts</strong> · &gt; ${FAST_DECISION_THRESHOLD.toFixed(1)}s = <strong>+3 pts</strong> · Wrong/Timeout = 0 pts (No DRS)</li>
+              <li><strong>Over Pace:</strong> <strong>60s per over</strong> (+10s/wide) — unfinished balls are forfeited (<strong>0 pts</strong>) · <strong>3s</strong> next ball · <strong>4s</strong> between overs</li>
+            </ul>
+          </div>
           <button class="menu-btn secondary" id="btn-mp-back">Back</button>
         </div>
       `;

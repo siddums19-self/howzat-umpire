@@ -173,13 +173,13 @@ describe('LBW Decision Engine (Section 5)', () => {
 });
 
 describe('Scoring (Section 10)', () => {
-  it('awards 5 pts within 3.0s, 3 pts between 3.0s and 5.0s, 0 pts on wrong or timeout', () => {
-    expect(scoreDecision('OUT', 2.4, 'OUT').points).toBe(5);
-    expect(scoreDecision('OUT', 3.0, 'OUT').points).toBe(5);
-    expect(scoreDecision('OUT', 3.1, 'OUT').points).toBe(3);
-    expect(scoreDecision('OUT', 5.0, 'OUT').points).toBe(3);
-    expect(scoreDecision('OUT', 5.01, 'OUT').points).toBe(0);
-    expect(scoreDecision(null, 5.0, 'OUT').points).toBe(0);
+  it('awards 5 pts within 2.0s, 3 pts between 2.0s and 4.0s, 0 pts on wrong or timeout', () => {
+    expect(scoreDecision('OUT', 1.4, 'OUT').points).toBe(5);
+    expect(scoreDecision('OUT', 2.0, 'OUT').points).toBe(5);
+    expect(scoreDecision('OUT', 2.1, 'OUT').points).toBe(3);
+    expect(scoreDecision('OUT', 4.0, 'OUT').points).toBe(3);
+    expect(scoreDecision('OUT', 4.01, 'OUT').points).toBe(0);
+    expect(scoreDecision(null, 4.0, 'OUT').points).toBe(0);
     expect(scoreDecision('NOT_OUT', 1.5, 'OUT').points).toBe(0);
     // UMPIRES_CALL: either answer counts as correct
     expect(scoreDecision('OUT', 2.0, 'UMPIRES_CALL').points).toBe(5);
@@ -192,15 +192,15 @@ describe('Scoring (Section 10)', () => {
     const none = { reviewed: false, overturned: false };
     // decision stands: fast 5+2, slow 3+2, and umpire's call also stands
     expect(scoreDecision('OUT', 2.0, 'OUT', stood)).toMatchObject({ points: 7, correct: true, reviewAdjust: 2 });
-    expect(scoreDecision('NOT_OUT', 4.0, 'NOT_OUT', stood)).toMatchObject({ points: 5, reviewAdjust: 2 });
+    expect(scoreDecision('NOT_OUT', 3.0, 'NOT_OUT', stood)).toMatchObject({ points: 5, reviewAdjust: 2 });
     expect(scoreDecision('OUT', 2.0, 'UMPIRES_CALL', stood).points).toBe(7);
     // overturned: -2 instead of 0
     expect(scoreDecision('OUT', 1.5, 'NOT_OUT', overturned)).toMatchObject({ points: -2, correct: false, reviewAdjust: -2 });
-    expect(scoreDecision('NOT_OUT', 4.5, 'OUT', overturned).points).toBe(-2);
+    expect(scoreDecision('NOT_OUT', 3.5, 'OUT', overturned).points).toBe(-2);
     // no review: unchanged
     expect(scoreDecision('OUT', 2.0, 'OUT', none).points).toBe(5);
     expect(scoreDecision('NOT_OUT', 2.0, 'OUT', none).points).toBe(0);
     // timeouts are never reviewed or penalised
-    expect(scoreDecision(null, 5.0, 'OUT', overturned).points).toBe(0);
+    expect(scoreDecision(null, 4.0, 'OUT', overturned).points).toBe(0);
   });
 });

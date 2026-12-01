@@ -484,8 +484,8 @@ var DRAG_COEFF = 0.47;
 var BALL_CROSS_AREA = Math.PI * BALL_RADIUS * BALL_RADIUS;
 var PHYSICS_HZ = 240;
 var PHYSICS_DT = 1 / PHYSICS_HZ;
-var DECISION_TIME_LIMIT = 5;
-var FAST_DECISION_THRESHOLD = 3;
+var DECISION_TIME_LIMIT = 4;
+var FAST_DECISION_THRESHOLD = 2;
 var BALL_DEAD_SPEED_THRESHOLD = 1.6;
 var BALL_DEAD_MIN_DELAY = 0.6;
 var BALL_DEAD_MAX_DELAY = 1;
@@ -529,81 +529,6 @@ function hashSeed(baseSeed, ...parts) {
 // src/shared/drs.ts
 function createInitialDrsState() {
   return { battingReviews: 1, fieldingReviews: 1 };
-}
-function isObviousCase(verdict) {
-  if (verdict.truth === "UMPIRES_CALL") return false;
-  if (verdict.batFirst || verdict.batAfterPad) {
-    return verdict.batFirst && verdict.minMargin >= BALL_DIAMETER;
-  }
-  return verdict.minMargin >= BALL_DIAMETER;
-}
-function resolveDRS(input) {
-  const { seed, decision, verdict, drsState } = input;
-  const nextDrsState = { ...drsState };
-  if (decision === null || decision === "WIDE" || decision === "FAIR" || verdict.missesBody || verdict.truth === "WIDE" || verdict.truth === "FAIR") {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState
-    };
-  }
-  if (isObviousCase(verdict)) {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState
-    };
-  }
-  const rng = mulberry32(hashSeed(seed, 202));
-  if (decision !== "NOT_OUT") {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState
-    };
-  }
-  if (drsState.fieldingReviews <= 0 || rng() >= 0.4) {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState
-    };
-  }
-  if (verdict.truth === "UMPIRES_CALL") {
-    nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
-    return {
-      reviewed: true,
-      reviewingTeam: "fielding",
-      banner: "Umpire's call",
-      overturned: false,
-      nextDrsState
-    };
-  }
-  if (verdict.truth === "OUT") {
-    return {
-      reviewed: true,
-      reviewingTeam: "fielding",
-      banner: "Decision overturned",
-      overturned: true,
-      nextDrsState
-    };
-  }
-  nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
-  return {
-    reviewed: true,
-    reviewingTeam: "fielding",
-    banner: "Decision stands",
-    overturned: false,
-    nextDrsState
-  };
 }
 
 // src/shared/bowling.ts
@@ -1595,7 +1520,12 @@ function scoreDecision(decision, decisionTimeSec, truth, review = null) {
 }
 
 // src/server/ws/MultiplayerServer.ts
-var OVER_DEADLINE_MS = 75e3;
+var OVER_DEADLINE_MS = 6e4;
+var SOLO_LOBBY_TIMEOUT_MS = 9e4;
+var TEAM_JOIN_AUTO_START_MS = 75e3;
+var WS_HEARTBEAT_INTERVAL_MS = 25e3;
+var RANDOM_MATCH_START_DELAY_MS = 5e3;
+var OVER_TRANSITION_MS = 4e3;
 function parseCookies(raw) {
   if (!raw) return {};
   const out = {};
@@ -1613,10 +1543,24 @@ var MultiplayerServer = class {
   clientRoom = /* @__PURE__ */ new Map();
   randomQueue = [];
   randomQueueTimer = null;
+  aliveSockets = /* @__PURE__ */ new WeakMap();
+  heartbeatTimer;
   constructor(server) {
     this.wss = new WebSocketServer({ server, path: "/ws" });
     this.wss.on("error", () => void 0);
     this.wss.on("connection", (ws, req) => this.handleConnection(ws, req));
+    this.heartbeatTimer = setInterval(() => {
+      for (const ws of this.wss.clients) {
+        if (this.aliveSockets.get(ws) === false) {
+          ws.terminate();
+          continue;
+        }
+        this.aliveSockets.set(ws, false);
+        ws.ping();
+      }
+    }, WS_HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+    this.wss.on("close", () => clearInterval(this.heartbeatTimer));
   }
   send(ws, msg) {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1632,6 +1576,8 @@ var MultiplayerServer = class {
     }
   }
   handleConnection(ws, req) {
+    this.aliveSockets.set(ws, true);
+    ws.on("pong", () => this.aliveSockets.set(ws, true));
     const cookies = parseCookies(req.headers.cookie);
     let token = cookies[COOKIE_NAME];
     if (!token && req.url) {
@@ -1822,10 +1768,10 @@ var MultiplayerServer = class {
       const ballIndex = Number(msg.ballIndex);
       if (!delivery || ballIndex !== delivery.ballIndex || player.answeredBallIndex === ballIndex) return;
       const rawDecision = msg.decision;
-      const rawTime = Number(msg.decisionTime ?? 5);
-      const validTime = rawTime >= 0 && rawTime <= 5.5;
+      const rawTime = Number(msg.decisionTime ?? DECISION_TIME_LIMIT);
+      const validTime = rawTime >= 0 && rawTime <= DECISION_TIME_LIMIT + 0.5;
       const decision = validTime ? rawDecision : null;
-      const clampedTime = Math.min(5, Math.max(0, rawTime));
+      const clampedTime = Math.min(DECISION_TIME_LIMIT, Math.max(0, rawTime));
       this.applyPlayerDecision(room, player, delivery, decision, clampedTime);
       this.broadcast(room, {
         type: "leaderboard",
@@ -1892,7 +1838,7 @@ var MultiplayerServer = class {
           ws: null,
           drsState: createInitialDrsState(),
           botAccuracy: 0.6 + Math.random() * 0.3,
-          botReactionSec: 1.5 + Math.random() * 3,
+          botReactionSec: 1.2 + Math.random() * 2.3,
           answeredBallIndex: 0,
           overCursor: 0,
           overDone: false
@@ -1917,7 +1863,20 @@ var MultiplayerServer = class {
     for (const p of players) {
       if (p.ws) this.clientRoom.set(p.ws, { roomCode: code, playerId: p.id });
     }
-    this.startMatch(room);
+    room.autoStartAt = Date.now() + RANDOM_MATCH_START_DELAY_MS;
+    this.broadcast(room, {
+      type: "random_match_found",
+      code: room.code,
+      players: this.toSummary(room.players),
+      settings: room.settings,
+      startAt: room.autoStartAt,
+      serverNow: Date.now()
+    });
+    room.autoStartTimer = setTimeout(() => {
+      if (room.state === "lobby") {
+        this.startMatch(room);
+      }
+    }, RANDOM_MATCH_START_DELAY_MS);
   }
   clearLobbyTimers(room) {
     if (room.soloTimer) {
@@ -1941,7 +1900,7 @@ var MultiplayerServer = class {
         room.autoStartAt = void 0;
       }
       if (!room.soloTimer) {
-        room.soloCloseAt = Date.now() + 9e4;
+        room.soloCloseAt = Date.now() + SOLO_LOBBY_TIMEOUT_MS;
         room.soloTimer = setTimeout(() => {
           if (room.state !== "lobby") return;
           const stillSolo = room.players.filter((p) => !p.isBot && !p.disconnected).length < 2;
@@ -1956,7 +1915,7 @@ var MultiplayerServer = class {
             }
             this.rooms.delete(room.code);
           }
-        }, 9e4);
+        }, SOLO_LOBBY_TIMEOUT_MS);
       }
     } else {
       if (room.soloTimer) {
@@ -1969,12 +1928,12 @@ var MultiplayerServer = class {
         room.autoStartTimer = void 0;
       }
       if (!room.autoStartTimer) {
-        room.autoStartAt = Date.now() + 75e3;
+        room.autoStartAt = Date.now() + TEAM_JOIN_AUTO_START_MS;
         room.autoStartTimer = setTimeout(() => {
           if (room.state === "lobby") {
             this.startMatch(room);
           }
-        }, 75e3);
+        }, TEAM_JOIN_AUTO_START_MS);
       }
     }
   }
@@ -1988,7 +1947,8 @@ var MultiplayerServer = class {
       state: room.state,
       players: this.toSummary(room.players),
       soloCloseAt: room.soloCloseAt ?? null,
-      autoStartAt: room.autoStartAt ?? null
+      autoStartAt: room.autoStartAt ?? null,
+      serverNow: Date.now()
     });
   }
   toSummary(players) {
@@ -2125,14 +2085,7 @@ var MultiplayerServer = class {
   }
   applyPlayerDecision(room, player, delivery, decision, decisionTime) {
     player.answeredBallIndex = delivery.ballIndex;
-    const drs = resolveDRS({
-      seed: delivery.ballSeed,
-      decision,
-      verdict: delivery.verdict,
-      drsState: player.drsState
-    });
-    player.drsState = drs.nextDrsState;
-    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, drs);
+    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, null);
     player.ballsJudged++;
     if (res.correct) player.correct++;
     player.points += res.points;
@@ -2144,7 +2097,7 @@ var MultiplayerServer = class {
         points: res.points,
         correct: res.correct,
         timedOut: res.timedOut,
-        drs,
+        drs: null,
         verdict: delivery.verdict
       });
     }
@@ -2162,7 +2115,7 @@ var MultiplayerServer = class {
       if (!p.isBot && !p.disconnected) {
         for (const d of room.overDeliveries) {
           if (p.answeredBallIndex < d.ballIndex) {
-            this.applyPlayerDecision(room, p, d, null, 5);
+            this.applyPlayerDecision(room, p, d, null, DECISION_TIME_LIMIT);
           }
         }
         p.overDone = true;
@@ -2180,7 +2133,21 @@ var MultiplayerServer = class {
         standings: this.toSummary(room.players)
       });
     } else {
-      this.startOver(room, room.currentOver + 1);
+      const nextOver = room.currentOver + 1;
+      const nextOverAt = Date.now() + OVER_TRANSITION_MS;
+      this.broadcast(room, {
+        type: "over_ended",
+        completedOver: room.currentOver,
+        nextOver,
+        totalOvers: room.settings.overs,
+        nextOverAt,
+        serverNow: Date.now()
+      });
+      room.overTimer = setTimeout(() => {
+        if (room.state === "playing") {
+          this.startOver(room, nextOver);
+        }
+      }, OVER_TRANSITION_MS);
     }
   }
   handleDisconnect(ws) {

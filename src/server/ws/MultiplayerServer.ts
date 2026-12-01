@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { DECISION_TIME_LIMIT } from '@shared/constants';
 import { createInitialDrsState, DrsState, resolveDRS } from '@shared/drs';
 import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
 import {
@@ -26,8 +27,18 @@ interface RoomPlayer extends MpPlayerSummary {
   overDone: boolean;
 }
 
-/** 75-second deadline for each over in multiplayer. */
-const OVER_DEADLINE_MS = 75_000;
+/** 60-second deadline for each over in multiplayer. */
+const OVER_DEADLINE_MS = 60_000;
+/** 90-second wait for a 2nd player to join a private room. */
+const SOLO_LOBBY_TIMEOUT_MS = 90_000;
+/** 75-second auto-start countdown once at least 2 players are in a private room. */
+const TEAM_JOIN_AUTO_START_MS = 75_000;
+/** Keepalive ping interval so proxies/load-balancers don't drop idle lobby sockets at 60s. */
+const WS_HEARTBEAT_INTERVAL_MS = 25_000;
+/** 5-second countdown after random matchmaking finds players before ball 1 starts. */
+const RANDOM_MATCH_START_DELAY_MS = 5_000;
+/** 4-second break between overs so all players see "Over Ended" before the next over starts. */
+const OVER_TRANSITION_MS = 4_000;
 
 interface OverDelivery {
   ballIndex: number;
@@ -77,12 +88,26 @@ export class MultiplayerServer {
   private clientRoom = new Map<WebSocket, { roomCode: string; playerId: string }>();
   private randomQueue: { ws: WebSocket; userId: string; email: string }[] = [];
   private randomQueueTimer: NodeJS.Timeout | null = null;
+  private aliveSockets = new WeakMap<WebSocket, boolean>();
+  private heartbeatTimer: NodeJS.Timeout;
 
   constructor(server: http.Server) {
     this.wss = new WebSocketServer({ server, path: '/ws' });
     // listen errors (e.g. port in use) are reported by the HTTP server's handler
     this.wss.on('error', () => undefined);
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
+    this.heartbeatTimer = setInterval(() => {
+      for (const ws of this.wss.clients) {
+        if (this.aliveSockets.get(ws) === false) {
+          ws.terminate();
+          continue;
+        }
+        this.aliveSockets.set(ws, false);
+        ws.ping();
+      }
+    }, WS_HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+    this.wss.on('close', () => clearInterval(this.heartbeatTimer));
   }
 
   private send(ws: WebSocket | null, msg: unknown): void {
@@ -101,6 +126,9 @@ export class MultiplayerServer {
   }
 
   private handleConnection(ws: WebSocket, req: http.IncomingMessage): void {
+    this.aliveSockets.set(ws, true);
+    ws.on('pong', () => this.aliveSockets.set(ws, true));
+
     const cookies = parseCookies(req.headers.cookie);
     let token = cookies[COOKIE_NAME];
     if (!token && req.url) {
@@ -310,11 +338,11 @@ export class MultiplayerServer {
       if (!delivery || ballIndex !== delivery.ballIndex || player.answeredBallIndex === ballIndex) return;
 
       const rawDecision = msg.decision as UmpireDecision | null;
-      const rawTime = Number(msg.decisionTime ?? 5.0);
-      // Plausibility check: within 5s + 0.5s latency allowance, not negative
-      const validTime = rawTime >= 0 && rawTime <= 5.5;
+      const rawTime = Number(msg.decisionTime ?? DECISION_TIME_LIMIT);
+      // Plausibility check: within decision limit + 0.5s latency allowance, not negative
+      const validTime = rawTime >= 0 && rawTime <= DECISION_TIME_LIMIT + 0.5;
       const decision = validTime ? rawDecision : null;
-      const clampedTime = Math.min(5.0, Math.max(0, rawTime));
+      const clampedTime = Math.min(DECISION_TIME_LIMIT, Math.max(0, rawTime));
 
       this.applyPlayerDecision(room, player, delivery, decision, clampedTime);
       this.broadcast(room, {
@@ -371,7 +399,7 @@ export class MultiplayerServer {
       overDone: false,
     }));
 
-    // If only 1 human found after 20s, add 5 bots (accuracy 60-90%, reaction 1.5-4.5s)
+    // If only 1 human found after 20s, add 5 bots (accuracy 60-90%, reaction 1.2-3.5s)
     if (players.length === 1) {
       const botNames = ['Umpire-A', 'Umpire-B', 'Umpire-C', 'Umpire-D', 'Umpire-E'];
       for (let i = 0; i < 5; i++) {
@@ -387,7 +415,7 @@ export class MultiplayerServer {
           ws: null,
           drsState: createInitialDrsState(),
           botAccuracy: 0.6 + Math.random() * 0.3,
-          botReactionSec: 1.5 + Math.random() * 3.0,
+          botReactionSec: 1.2 + Math.random() * 2.3,
           answeredBallIndex: 0,
           overCursor: 0,
           overDone: false,
@@ -414,7 +442,20 @@ export class MultiplayerServer {
     for (const p of players) {
       if (p.ws) this.clientRoom.set(p.ws, { roomCode: code, playerId: p.id });
     }
-    this.startMatch(room);
+    room.autoStartAt = Date.now() + RANDOM_MATCH_START_DELAY_MS;
+    this.broadcast(room, {
+      type: 'random_match_found',
+      code: room.code,
+      players: this.toSummary(room.players),
+      settings: room.settings,
+      startAt: room.autoStartAt,
+      serverNow: Date.now(),
+    });
+    room.autoStartTimer = setTimeout(() => {
+      if (room.state === 'lobby') {
+        this.startMatch(room);
+      }
+    }, RANDOM_MATCH_START_DELAY_MS);
   }
 
   private clearLobbyTimers(room: Room): void {
@@ -440,7 +481,7 @@ export class MultiplayerServer {
         room.autoStartAt = undefined;
       }
       if (!room.soloTimer) {
-        room.soloCloseAt = Date.now() + 90_000;
+        room.soloCloseAt = Date.now() + SOLO_LOBBY_TIMEOUT_MS;
         room.soloTimer = setTimeout(() => {
           if (room.state !== 'lobby') return;
           const stillSolo = room.players.filter((p) => !p.isBot && !p.disconnected).length < 2;
@@ -455,7 +496,7 @@ export class MultiplayerServer {
             }
             this.rooms.delete(room.code);
           }
-        }, 90_000);
+        }, SOLO_LOBBY_TIMEOUT_MS);
       }
     } else {
       if (room.soloTimer) {
@@ -468,12 +509,12 @@ export class MultiplayerServer {
         room.autoStartTimer = undefined;
       }
       if (!room.autoStartTimer) {
-        room.autoStartAt = Date.now() + 75_000;
+        room.autoStartAt = Date.now() + TEAM_JOIN_AUTO_START_MS;
         room.autoStartTimer = setTimeout(() => {
           if (room.state === 'lobby') {
             this.startMatch(room);
           }
-        }, 75_000);
+        }, TEAM_JOIN_AUTO_START_MS);
       }
     }
   }
@@ -489,6 +530,7 @@ export class MultiplayerServer {
       players: this.toSummary(room.players),
       soloCloseAt: room.soloCloseAt ?? null,
       autoStartAt: room.autoStartAt ?? null,
+      serverNow: Date.now(),
     });
   }
 
@@ -651,15 +693,7 @@ export class MultiplayerServer {
   ): void {
     player.answeredBallIndex = delivery.ballIndex;
 
-    const drs = resolveDRS({
-      seed: delivery.ballSeed,
-      decision,
-      verdict: delivery.verdict,
-      drsState: player.drsState,
-    });
-    player.drsState = drs.nextDrsState;
-
-    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, drs);
+    const res = scoreDecision(decision, decisionTime, delivery.verdict.truth, null);
     player.ballsJudged++;
     if (res.correct) player.correct++;
     player.points += res.points;
@@ -672,7 +706,7 @@ export class MultiplayerServer {
         points: res.points,
         correct: res.correct,
         timedOut: res.timedOut,
-        drs,
+        drs: null,
         verdict: delivery.verdict,
       });
     }
@@ -696,7 +730,7 @@ export class MultiplayerServer {
       if (!p.isBot && !p.disconnected) {
         for (const d of room.overDeliveries) {
           if (p.answeredBallIndex < d.ballIndex) {
-            this.applyPlayerDecision(room, p, d, null, 5.0);
+            this.applyPlayerDecision(room, p, d, null, DECISION_TIME_LIMIT);
           }
         }
         p.overDone = true;
@@ -716,7 +750,21 @@ export class MultiplayerServer {
         standings: this.toSummary(room.players),
       });
     } else {
-      this.startOver(room, room.currentOver + 1);
+      const nextOver = room.currentOver + 1;
+      const nextOverAt = Date.now() + OVER_TRANSITION_MS;
+      this.broadcast(room, {
+        type: 'over_ended',
+        completedOver: room.currentOver,
+        nextOver,
+        totalOvers: room.settings.overs,
+        nextOverAt,
+        serverNow: Date.now(),
+      });
+      room.overTimer = setTimeout(() => {
+        if (room.state === 'playing') {
+          this.startOver(room, nextOver);
+        }
+      }, OVER_TRANSITION_MS);
     }
   }
 

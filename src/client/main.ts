@@ -1,5 +1,5 @@
 import { CAREER_ASSIGNMENTS, CareerAssignment, CareerTier, createInitialCareerSave } from '@shared/career';
-import { DECISION_TIME_LIMIT } from '@shared/constants';
+import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
 import { createInitialDrsState, DrsOutcome, DrsState, resolveDRS } from '@shared/drs';
 import { bowlerTypeLabel } from '@shared/bowling';
 import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/deliveryStats';
@@ -66,7 +66,7 @@ let sideSwitchNotice = '';
 let mpActive = false;
 let mpClient: MultiplayerClient | null = null;
 /** Multiplayer "Bowl next": auto after this countdown once the replay has finished. */
-const MP_NEXT_BALL_SEC = 4;
+const MP_NEXT_BALL_SEC = 3;
 let mpNextDeadline = 0;
 let mpNextTimer = 0;
 let mpWaitingOthers = false;
@@ -117,8 +117,12 @@ let mpBoardExpanded = false;
 let mpLobbyExpanded = false;
 let mpOverDeadlineAt = 0;
 let mpOverTimer = 0;
+let mpNextOverAt = 0;
+let mpCompletedOver = 0;
+let mpNextOver = 0;
+let mpOverBreakTimer = 0;
 
-type UiState = 'ready' | 'mp_lobby' | 'mp_waiting_over' | 'bowling' | 'appeal' | 'deciding' | 'drs_intro' | 'replay' | 'result' | 'match_over' | 'over_view';
+type UiState = 'ready' | 'mp_lobby' | 'mp_waiting_over' | 'mp_over_break' | 'bowling' | 'appeal' | 'deciding' | 'drs_intro' | 'replay' | 'result' | 'match_over' | 'over_view';
 
 /** Actual paths of the balls bowled in the current over (for the end-of-over view). */
 interface OverBall {
@@ -250,6 +254,12 @@ const menu = new MenuOverlay(
     },
     onStartMultiplayerMatch: (client, settings: MpRoomSettings, players, isPrivate, isHost) => {
       window.clearInterval(mpLobbyTimer);
+      window.clearInterval(mpOverBreakTimer);
+      mpOverBreakTimer = 0;
+      mpNextOverAt = 0;
+      clearMpNextCountdown();
+      mpBallIndex = 0;
+      mpOverDeadlineAt = 0;
       if (mpLobby?.code) mpRoomCode = mpLobby.code;
       mpMyId = menu.getMpMyId();
       mpLobby = null;
@@ -276,6 +286,9 @@ const menu = new MenuOverlay(
         const t = String(msg.type ?? '');
         if (t === 'ball_start') {
           clearMpNextCountdown();
+          window.clearInterval(mpOverBreakTimer);
+          mpOverBreakTimer = 0;
+          mpNextOverAt = 0;
           cancelAnimationFrame(decisionTimerRaf);
           mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
           if (!mpOverTimer && mpOverDeadlineAt > 0) {
@@ -322,13 +335,36 @@ const menu = new MenuOverlay(
           mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
           uiState = 'mp_waiting_over';
           renderHud();
+        } else if (t === 'over_ended') {
+          clearMpNextCountdown();
+          cancelAnimationFrame(decisionTimerRaf);
+          if (uiState === 'bowling' || uiState === 'appeal' || uiState === 'deciding' || uiState === 'replay') {
+            scene.abortToIdle();
+          }
+          const skew = typeof msg.serverNow === 'number' ? msg.serverNow - Date.now() : 0;
+          mpCompletedOver = Number(msg.completedOver ?? currentOver);
+          mpNextOver = Number(msg.nextOver ?? currentOver + 1);
+          mpNextOverAt = (typeof msg.nextOverAt === 'number' ? msg.nextOverAt : Date.now() + 4000) - skew;
+          uiState = 'mp_over_break';
+          window.clearInterval(mpOverBreakTimer);
+          mpOverBreakTimer = window.setInterval(() => {
+            if (uiState === 'mp_over_break') renderHud();
+            else {
+              window.clearInterval(mpOverBreakTimer);
+              mpOverBreakTimer = 0;
+            }
+          }, 250);
+          renderHud();
         } else if (t === 'leaderboard') {
           mpPlayers = (msg.players as MpPlayerSummary[]) ?? mpPlayers;
           renderHud();
         } else if (t === 'match_end') {
           clearMpNextCountdown();
           window.clearInterval(mpOverTimer);
+          window.clearInterval(mpOverBreakTimer);
           mpOverTimer = 0;
+          mpOverBreakTimer = 0;
+          mpNextOverAt = 0;
           mpStandings = (msg.standings as MpPlayerSummary[]) ?? [];
           uiState = 'match_over';
           renderHud();
@@ -368,7 +404,7 @@ function startMatch(settings: MatchSettings): void {
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
-  showScoringPopup = true;
+  showScoringPopup = !mpActive;
   uiState = 'ready';
   scene.applyMatchEnvironment(settings.conditions, settings.pitch, settings.format);
   scene.setCameraView(settings.camera);
@@ -380,7 +416,10 @@ function leaveMatch(): void {
   showScoringPopup = false;
   window.clearInterval(mpLobbyTimer);
   window.clearInterval(mpOverTimer);
+  window.clearInterval(mpOverBreakTimer);
   mpOverTimer = 0;
+  mpOverBreakTimer = 0;
+  mpNextOverAt = 0;
   mpOverDeadlineAt = 0;
   mpRoomCode = '';
   mpMyId = '';
@@ -590,16 +629,18 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       ? overrideTime
       : (performance.now() - decisionStartMs) / 1000;
 
-  const drs = resolveDRS({
-    seed: currentParams.seed,
-    decision,
-    verdict: currentVerdict,
-    drsState,
-  });
+  const drs: DrsOutcome = mpActive
+    ? { reviewed: false, reviewingTeam: null, overturned: false, banner: null, nextDrsState: drsState }
+    : resolveDRS({
+        seed: currentParams.seed,
+        decision,
+        verdict: currentVerdict,
+        drsState,
+      });
   drsState = drs.nextDrsState;
   lastDrsOutcome = drs;
 
-  const res = scoreDecision(decision, elapsed, currentVerdict.truth, drs);
+  const res = scoreDecision(decision, elapsed, currentVerdict.truth, mpActive ? null : drs);
   ballsJudged++;
   if (currentVerdict.truth === 'WIDE') {
     repeatBallForWide = true;
@@ -791,16 +832,16 @@ function scoringPopupHtml(): string {
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct). 1st wrong call ends run!</li>`
     : '';
   const mpLine = mpActive
-    ? `<li><strong>Multiplayer Over Limit:</strong> <strong>75s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
+    ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
     : '';
   return `
     <div class="result-card" style="max-width:340px;text-align:left;pointer-events:auto;">
       <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">📋 ${modeLabel} Scoring</div>
       <ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;">
-        <li><strong>Fast Call (&le; 3.0s):</strong> +5 pts</li>
-        <li><strong>Standard Call (3.0s – 5.0s):</strong> +3 pts</li>
+        <li><strong>Fast Call (&le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s):</strong> +5 pts</li>
+        <li><strong>Standard Call (${FAST_DECISION_THRESHOLD.toFixed(1)}s – ${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> +3 pts</li>
         <li><strong>Wrong / Time Out:</strong> 0 pts</li>
-        <li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>
+        ${mpActive ? '' : '<li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>'}
         ${widesLine}
         ${streakLine}
         ${mpLine}
@@ -869,6 +910,14 @@ function renderHud(caption = ''): void {
       <div class="result-card">
         <div style="font-size:19px;font-weight:900;margin-bottom:4px;">Over ${currentOver} Complete!</div>
         <div style="font-size:13px;opacity:0.85;">Waiting for other umpires... (${rem}s)</div>
+      </div>
+    `;
+  } else if (uiState === 'mp_over_break') {
+    const rem = Math.max(0, Math.ceil((mpNextOverAt - Date.now()) / 1000));
+    centerHtml = `
+      <div class="result-card">
+        <div style="font-size:19px;font-weight:900;margin-bottom:4px;">Over ${mpCompletedOver} Ended!</div>
+        <div style="font-size:13px;opacity:0.85;">Starting new over (${mpNextOver}/${matchSettings.overs}) in ${rem}s...</div>
       </div>
     `;
   } else if (showScoringPopup && uiState !== 'deciding' && uiState !== 'match_over') {
@@ -1109,8 +1158,8 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak}` : `<strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Over:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
-        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
+        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText}${mpActive ? '' : ` &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1`}</div>
         ${camButtons}
       </div>
       <div class="hud-top-right">
