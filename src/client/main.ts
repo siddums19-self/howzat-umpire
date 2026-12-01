@@ -52,6 +52,7 @@ type StreakRow = { id: string; name: string; streak: number; points: number; pit
 let streakEntries: StreakRow[] = [];
 let streakLoading = false;
 let showScoringPopup = false;
+let hideResultCard = false;
 let matchSeed = Math.floor(Date.now() % 1000000);
 let currentOver = 1;
 let ballInOver = 0;
@@ -172,6 +173,10 @@ const scene = new GameScene(
       fpsText = `${fps} fps (${tier})`;
       const fpsEl = document.getElementById('fps-meter');
       if (fpsEl) fpsEl.textContent = fpsText;
+    },
+    onResultOrbitStart: () => {
+      hideResultCard = true;
+      renderHud();
     },
   },
   audio
@@ -405,6 +410,8 @@ function startMatch(settings: MatchSettings): void {
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
   showScoringPopup = !mpActive;
+  hideResultCard = false;
+  scene.setResultOrbitEnabled(!mpActive);
   uiState = 'ready';
   scene.applyMatchEnvironment(settings.conditions, settings.pitch, settings.format);
   scene.setCameraView(settings.camera);
@@ -489,6 +496,7 @@ function startDecisionTimer(): void {
 
 function bowlNextBall(): void {
   showScoringPopup = false;
+  hideResultCard = false;
   audio.unlock();
   audio.playUiClick();
 
@@ -842,6 +850,7 @@ function scoringPopupHtml(): string {
         <li><strong>Standard Call (${FAST_DECISION_THRESHOLD.toFixed(1)}s – ${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> +3 pts</li>
         <li><strong>Wrong / Time Out:</strong> 0 pts</li>
         ${mpActive ? '' : '<li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>'}
+        ${mpActive ? '' : '<li><strong>360° Trajectory View:</strong> After replay, drag the screen to rotate around the ball path.</li>'}
         ${widesLine}
         ${streakLine}
         ${mpLine}
@@ -943,7 +952,7 @@ function renderHud(caption = ''): void {
   } else if (uiState === 'replay') {
     centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
   } else if (uiState === 'result') {
-    centerHtml = lastResultHtml;
+    centerHtml = hideResultCard ? '' : lastResultHtml;
   } else if (uiState === 'match_over') {
     if (mpActive && mpStandings.length > 0) {
       const rows = mpStandings

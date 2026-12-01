@@ -31,6 +31,7 @@ export interface SceneCallbacks {
   onAppeal: (intensity: number) => void;
   onContextLost: (lost: boolean) => void;
   onFpsUpdate: (fps: number, tier: string) => void;
+  onResultOrbitStart?: () => void;
 }
 
 export class GameScene {
@@ -100,6 +101,10 @@ export class GameScene {
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('orientationchange', this.handleResize);
+    window.addEventListener('pointerdown', this.handleOrbitPointerDown);
+    window.addEventListener('pointermove', this.handleOrbitPointerMove);
+    window.addEventListener('pointerup', this.handleOrbitPointerUp);
+    window.addEventListener('pointercancel', this.handleOrbitPointerUp);
     document.addEventListener('visibilitychange', this.handleVisibility);
     this.canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
     this.canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
@@ -173,8 +178,14 @@ export class GameScene {
 
   public setCameraView(view: CameraView): void {
     this.holdReplayView = false;
+    this.resetOrbitDrag();
     this.cameraCtrl.setView(view);
     this.players.setKeeperVisible(view !== 'keeper');
+  }
+
+  public setResultOrbitEnabled(enabled: boolean): void {
+    this.allowResultOrbit = enabled;
+    if (!enabled) this.resetOrbitDrag();
   }
 
   /** Big-screen scoreboard content (over.ball, umpire points, decision timer). */
@@ -247,6 +258,7 @@ export class GameScene {
     this.stadium.resetStumps();
     this.holdReplayView = false;
     this.overView = false;
+    this.resetOrbitDrag();
 
     this.applyMatchEnvironment(params.conditions, params.pitch, params.format);
     this.players.resetForDelivery(params, sim, this.runupDuration);
@@ -378,6 +390,7 @@ export class GameScene {
       if (this.phaseElapsed >= this.replayDuration) {
         this.phase = 'result';
         this.holdReplayView = true;
+        this.initResultOrbit();
         const cb = this.onReplayComplete;
         this.onReplayComplete = undefined;
         cb?.();
@@ -456,12 +469,103 @@ export class GameScene {
     }
     // After the replay, hold the zoomed replay view until the next ball (or a view change)
     if (this.overView) return;
-    if (this.phase === 'result' && this.holdReplayView) return;
+    if (this.phase === 'result' && this.holdReplayView) {
+      if (this.allowResultOrbit && this.orbitStarted) {
+        const horiz = Math.cos(this.orbitElevation) * this.orbitDist;
+        this.camera.position.set(
+          this.orbitTarget.x + Math.sin(this.orbitAzimuth) * horiz,
+          this.orbitTarget.y + Math.sin(this.orbitElevation) * this.orbitDist,
+          this.orbitTarget.z + Math.cos(this.orbitAzimuth) * horiz
+        );
+        this.camera.lookAt(this.orbitTarget);
+      }
+      return;
+    }
     this.cameraCtrl.update(nowMs, false, 0, dt);
     this.updateBowlerClearance(dt);
   }
 
   private holdReplayView = false;
+  private allowResultOrbit = false;
+  private draggingOrbit = false;
+  private orbitStarted = false;
+  private orbitPointerId: number | null = null;
+  private orbitLastX = 0;
+  private orbitLastY = 0;
+  private orbitDownX = 0;
+  private orbitDownY = 0;
+  private orbitAzimuth = 0;
+  private orbitElevation = 0.12;
+  private orbitDist = 1;
+  private readonly orbitTarget = new THREE.Vector3(0, 1.3, 0.3);
+
+  private initResultOrbit(): void {
+    const isWide = this.replayVerdict?.missesBody ?? false;
+    this.orbitTarget.set(0, isWide ? 0.65 : 1.3, isWide ? 0.2 : 0.3);
+    const dx = this.camera.position.x - this.orbitTarget.x;
+    const dy = this.camera.position.y - this.orbitTarget.y;
+    const dz = this.camera.position.z - this.orbitTarget.z;
+    const horiz = Math.max(0.5, Math.hypot(dx, dz));
+    this.orbitDist = Math.max(1, Math.hypot(horiz, dy));
+    this.orbitAzimuth = Math.atan2(dx, dz);
+    this.orbitElevation = Math.max(0.04, Math.min(0.72, Math.atan2(dy, horiz)));
+    this.orbitStarted = false;
+    this.draggingOrbit = false;
+    this.orbitPointerId = null;
+  }
+
+  private resetOrbitDrag(): void {
+    this.draggingOrbit = false;
+    this.orbitStarted = false;
+    this.orbitPointerId = null;
+  }
+
+  private handleOrbitPointerDown = (e: PointerEvent): void => {
+    if (
+      this.phase !== 'result' ||
+      !this.holdReplayView ||
+      !this.allowResultOrbit ||
+      this.overView
+    ) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, a, .hud-pill, .hud-top-actions, .bottom-actions')) {
+      return;
+    }
+    this.draggingOrbit = true;
+    this.orbitPointerId = e.pointerId;
+    this.orbitDownX = e.clientX;
+    this.orbitDownY = e.clientY;
+    this.orbitLastX = e.clientX;
+    this.orbitLastY = e.clientY;
+  };
+
+  private handleOrbitPointerMove = (e: PointerEvent): void => {
+    if (!this.draggingOrbit || e.pointerId !== this.orbitPointerId) return;
+    if (this.phase !== 'result' || !this.holdReplayView || !this.allowResultOrbit) {
+      this.draggingOrbit = false;
+      this.orbitPointerId = null;
+      return;
+    }
+    const dx = e.clientX - this.orbitLastX;
+    const dy = e.clientY - this.orbitLastY;
+    this.orbitLastX = e.clientX;
+    this.orbitLastY = e.clientY;
+    this.orbitAzimuth -= dx * 0.008;
+    this.orbitElevation = Math.max(0.04, Math.min(0.72, this.orbitElevation + dy * 0.005));
+    if (!this.orbitStarted && Math.hypot(e.clientX - this.orbitDownX, e.clientY - this.orbitDownY) > 4) {
+      this.orbitStarted = true;
+      this.callbacks.onResultOrbitStart?.();
+    }
+  };
+
+  private handleOrbitPointerUp = (e: PointerEvent): void => {
+    if (e.pointerId === this.orbitPointerId) {
+      this.draggingOrbit = false;
+      this.orbitPointerId = null;
+    }
+  };
   private stumpsHit = false;
   private replayVerdict: LbwVerdict | null = null;
 

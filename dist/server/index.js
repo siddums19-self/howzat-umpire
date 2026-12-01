@@ -472,6 +472,7 @@ import { WebSocket, WebSocketServer } from "ws";
 var PITCH_LENGTH = 20.12;
 var WIDE_OFF_OFFSET = 0.89;
 var WIDE_LEG_OFFSET = 0.22;
+var WIDE_CHECK_Z = 1;
 var STUMP_HEIGHT = 0.711;
 var STUMP_WIDTH = 0.2286;
 var HALF_STUMP_WIDTH = STUMP_WIDTH / 2;
@@ -1430,10 +1431,21 @@ function solveForTarget(ctx) {
   }
   let verdict = evaluateLBW(sim, params);
   if (missesBody) {
-    const actualOffSide = sim.stumpsPos.x * legSign <= 0;
+    let wideCheckX = sim.stumpsPos.x;
+    for (let i = 1; i < sim.samples.length; i++) {
+      const a = sim.samples[i - 1].pos;
+      const b = sim.samples[i].pos;
+      if (a.z >= WIDE_CHECK_Z && b.z <= WIDE_CHECK_Z) {
+        const denom = a.z - b.z;
+        const alpha = denom > 1e-6 ? (a.z - WIDE_CHECK_Z) / denom : 0;
+        wideCheckX = a.x + alpha * (b.x - a.x);
+        break;
+      }
+    }
+    const actualOffSide = wideCheckX * legSign <= 0;
     wideLineX = actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
     const boundary = actualOffSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
-    const dist = Math.abs(sim.stumpsPos.x);
+    const dist = Math.abs(wideCheckX);
     const actualUc = wideUmpiresCall && Math.abs(dist - boundary) <= 0.025;
     const actualWide = !actualUc && dist > boundary;
     verdict = {

@@ -4,6 +4,7 @@ import {
   HALF_STUMP_WIDTH,
   PITCH_LENGTH,
   STUMP_HEIGHT,
+  WIDE_CHECK_Z,
   WIDE_LEG_OFFSET,
   WIDE_OFF_OFFSET,
 } from './constants';
@@ -607,11 +608,22 @@ function solveForTarget(ctx: {
   let verdict = evaluateLBW(sim, params);
 
   if (missesBody) {
-    // Always match the wide guideline and verdict to the ball's actual stump crossing
-    const actualOffSide = sim.stumpsPos.x * legSign <= 0;
+    // Evaluate wide/fair slightly behind the popping crease (z = WIDE_CHECK_Z = 1.0m)
+    let wideCheckX = sim.stumpsPos.x;
+    for (let i = 1; i < sim.samples.length; i++) {
+      const a = sim.samples[i - 1].pos;
+      const b = sim.samples[i].pos;
+      if (a.z >= WIDE_CHECK_Z && b.z <= WIDE_CHECK_Z) {
+        const denom = a.z - b.z;
+        const alpha = denom > 1e-6 ? (a.z - WIDE_CHECK_Z) / denom : 0;
+        wideCheckX = a.x + alpha * (b.x - a.x);
+        break;
+      }
+    }
+    const actualOffSide = wideCheckX * legSign <= 0;
     wideLineX = actualOffSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
     const boundary = actualOffSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
-    const dist = Math.abs(sim.stumpsPos.x);
+    const dist = Math.abs(wideCheckX);
     const actualUc = wideUmpiresCall && Math.abs(dist - boundary) <= 0.025;
     const actualWide = !actualUc && dist > boundary;
     verdict = {

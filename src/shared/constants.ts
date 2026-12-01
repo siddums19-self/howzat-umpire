@@ -3,6 +3,7 @@ export const POPPING_CREASE_DIST = 1.22; // metres in front of bowling crease
 export const CREASE_HALF_WIDTH = 1.32; // return crease half-width (2.64 m total)
 export const WIDE_OFF_OFFSET = 0.89; // metres from middle stump to off-side wide guideline
 export const WIDE_LEG_OFFSET = 0.22; // metres from middle stump to leg-side wide boundary (just outside leg stump)
+export const WIDE_CHECK_Z = 1.0; // metres in front of stumps (slightly behind 1.22m popping crease)
 
 export const STUMP_HEIGHT = 0.711; // metres (28 inches)
 export const STUMP_WIDTH = 0.2286; // metres (9 inches across outer edges)
