@@ -45,6 +45,11 @@ let legalBallsJudged = 0;
 let repeatBallForWide = false;
 let correctCount = 0;
 let currentStreak = 0;
+let streakLives = 0;
+let streakLifeBurned = false;
+let multiplierStreak = 0;
+let showLifeEarnedAnim = false;
+let lifeEarnedTimer = 0;
 let streakSubmitted = false;
 let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
 let streakLbPitch: PitchType = 'green';
@@ -406,6 +411,11 @@ function startMatch(settings: MatchSettings): void {
   repeatBallForWide = false;
   correctCount = 0;
   currentStreak = 0;
+  streakLives = 0;
+  streakLifeBurned = false;
+  multiplierStreak = 0;
+  showLifeEarnedAnim = false;
+  window.clearTimeout(lifeEarnedTimer);
   streakSubmitted = false;
   streakPeriod = 'daily';
   streakLbPitch = settings.pitch;
@@ -425,6 +435,8 @@ function startMatch(settings: MatchSettings): void {
 /** Stop everything about the current match and show the home screen. */
 function leaveMatch(): void {
   showScoringPopup = false;
+  showLifeEarnedAnim = false;
+  window.clearTimeout(lifeEarnedTimer);
   window.clearInterval(mpLobbyTimer);
   window.clearInterval(mpOverTimer);
   window.clearInterval(mpOverBreakTimer);
@@ -472,23 +484,29 @@ function goHome(): void {
   leaveMatch();
 }
 
+function activeDecisionLimit(): number {
+  return matchSettings.streakMode && streakLifeBurned ? 2.0 : DECISION_TIME_LIMIT;
+}
+
 function startDecisionTimer(): void {
   showScoringPopup = false;
   cancelAnimationFrame(decisionTimerRaf);
+  const limit = activeDecisionLimit();
+  const urgentAt = limit <= 2.0 ? 1.0 : 2.0;
   const tick = () => {
     if (uiState !== 'deciding') return;
     const elapsed = (performance.now() - decisionStartMs) / 1000;
-    const remaining = Math.max(0, DECISION_TIME_LIMIT - elapsed);
+    const remaining = Math.max(0, limit - elapsed);
     if (remaining <= 0) {
-      submitDecision(null, DECISION_TIME_LIMIT);
+      submitDecision(null, limit);
       return;
     }
     const timerEl = document.getElementById('timer-val');
     const ringEl = document.getElementById('timer-ring');
     if (timerEl) timerEl.textContent = remaining.toFixed(1);
     scene.updateScoreboard(overBallText(), totalPoints, remaining, lastSpeedKmh);
-    if (ringEl) ringEl.classList.toggle('urgent', remaining <= 2.0);
-    if (remaining <= 2.0 && Math.ceil(remaining) < lastTickSec) {
+    if (ringEl) ringEl.classList.toggle('urgent', remaining <= urgentAt);
+    if (remaining <= urgentAt && Math.ceil(remaining) < lastTickSec) {
       lastTickSec = Math.ceil(remaining);
       audio.playTimerTick();
     }
@@ -659,17 +677,31 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     legalBallsJudged++;
   }
   let earnedPoints = res.points;
+  let lifeEarnedThisBall = false;
+  let lifeBurnedThisBall = false;
   if (res.correct) {
     correctCount++;
     if (matchSettings.streakMode) {
       currentStreak++;
-      earnedPoints = scoreStreakBall(res.points, currentStreak);
+      multiplierStreak++;
+      earnedPoints = scoreStreakBall(res.points, multiplierStreak);
+      if (currentStreak >= 10 && drs.reviewed && drs.banner === 'Decision stands') {
+        streakLives++;
+        lifeEarnedThisBall = true;
+      }
     }
   } else if (matchSettings.streakMode) {
-    const key = `howzat_guest_best_streak_${matchSettings.pitch}`;
-    const prevBest = Number(localStorage.getItem(key) || '0');
-    if (currentStreak > prevBest) {
-      localStorage.setItem(key, String(currentStreak));
+    if (streakLives > 0) {
+      streakLives--;
+      streakLifeBurned = true;
+      multiplierStreak = 0;
+      lifeBurnedThisBall = true;
+    } else {
+      const key = `howzat_guest_best_streak_${matchSettings.pitch}`;
+      const prevBest = Number(localStorage.getItem(key) || '0');
+      if (currentStreak > prevBest) {
+        localStorage.setItem(key, String(currentStreak));
+      }
     }
   }
   totalPoints += earnedPoints;
@@ -678,7 +710,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
   const totalBalls = matchSettings.overs * 6;
-  const matchCompleted = matchSettings.streakMode ? !res.correct : legalBallsJudged >= totalBalls;
+  const matchCompleted = matchSettings.streakMode ? (!res.correct && !lifeBurnedThisBall) : legalBallsJudged >= totalBalls;
   if (mpActive && mpClient) {
     mpClient.sendDecision(mpBallIndex, decision, elapsed);
   } else {
@@ -724,11 +756,18 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     `
     : '';
 
+  const lifeNoteHtml = lifeEarnedThisBall
+    ? `<div style="font-size:13px;font-weight:800;color:#15803d;margin-top:4px;">❤️ +1 Life Earned via DRS! (${streakLives} ${streakLives === 1 ? 'life' : 'lives'})</div>`
+    : lifeBurnedThisBall
+      ? `<div style="font-size:13px;font-weight:800;color:#b45309;margin-top:4px;">💔 Life Burned! (${streakLives} left · 2.0s timer active · Multiplier reset to 1x)</div>`
+      : '';
+
   lastResultHtml = `
     <div class="result-card">
       <div style="font-size:20px;font-weight:800;margin-bottom:6px;color:${res.correct ? '#15803d' : '#b91c1c'}">${statusLabel}</div>
       <div style="font-size:14px;opacity:0.9;margin-bottom:6px;">${currentVerdict.reason}</div>
       <div style="font-size:12px;opacity:0.75;">Decision time: ${elapsed.toFixed(2)}s</div>
+      ${lifeNoteHtml}
       ${movementHtml()}
       ${drsPanelsHtml}
     </div>
@@ -748,6 +787,14 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
         renderHud();
       } else {
         uiState = matchCompleted ? 'match_over' : 'result';
+        if (lifeEarnedThisBall && uiState === 'result') {
+          showLifeEarnedAnim = true;
+          window.clearTimeout(lifeEarnedTimer);
+          lifeEarnedTimer = window.setTimeout(() => {
+            showLifeEarnedAnim = false;
+            if (uiState === 'result') renderHud();
+          }, 1300);
+        }
         renderHud();
       }
     });
@@ -839,7 +886,8 @@ function scoringPopupHtml(): string {
       ? `<li><strong>Wide / Fair:</strong> Balls missing the body show <em>WIDE / FAIR</em>; Wides add an extra ball.</li>`
       : '';
   const streakLine = matchSettings.streakMode
-    ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct). 1st wrong call ends run!</li>`
+    ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life resets multiplier to <strong>1x</strong> and drops timer to <strong>2.0s</strong> (5 pts/call).</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -868,7 +916,7 @@ function renderHud(caption = ''): void {
   const shownJudged = hidePending && pendingReplayCorrect !== null ? Math.max(0, ballsJudged - 1) : ballsJudged;
   const shownCorrect = hidePending && pendingReplayCorrect === true ? Math.max(0, correctCount - 1) : correctCount;
   const shownStreak = hidePending && pendingReplayCorrect === true ? Math.max(0, currentStreak - 1) : currentStreak;
-  scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? DECISION_TIME_LIMIT : null, lastSpeedKmh);
+  scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? activeDecisionLimit() : null, lastSpeedKmh);
   const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
   const totalBalls = matchSettings.overs * 6;
   const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
@@ -946,11 +994,11 @@ function renderHud(caption = ''): void {
   } else if (uiState === 'deciding') {
     centerHtml = `
       <div id="timer-ring" class="timer-ring">
-        <span id="timer-val">${DECISION_TIME_LIMIT.toFixed(1)}</span>
+        <span id="timer-val">${activeDecisionLimit().toFixed(1)}</span>
       </div>
     `;
   } else if (uiState === 'drs_intro' && lastDrsOutcome) {
-    centerHtml = `<div class="caption-banner">📺 Bowler reviews</div>`;
+    centerHtml = '';
   } else if (uiState === 'replay') {
     centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
   } else if (uiState === 'result') {
@@ -1085,8 +1133,10 @@ function renderHud(caption = ''): void {
   } else if (mpActive && uiState === 'result') {
     bottomHtml = `<div class="bottom-actions"><button id="btn-mp-next" class="btn btn-primary" ${mpWaitingOthers ? 'disabled' : ''}>${mpNextLabel()}</button></div>`;
   } else if (!mpActive && (uiState === 'ready' || uiState === 'result')) {
-    const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
-    bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
+    if (!showLifeEarnedAnim) {
+      const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
+      bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
+    }
   } else if (uiState === 'match_over') {
     const canPlayAgain = !mpActive && !activeCareerAssignment;
     const playAgainBtn = canPlayAgain
@@ -1166,7 +1216,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
+        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak} &nbsp;|&nbsp; <strong>❤️:</strong> ${streakLives}${streakLifeBurned ? ' &nbsp;|&nbsp; <strong>⚡2.0s</strong>' : ''}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
         ${camButtons}
       </div>
@@ -1183,6 +1233,8 @@ function renderHud(caption = ''): void {
       ${hintHtml}
       ${centerHtml}
     </div>
+    ${uiState === 'drs_intro' && lastDrsOutcome ? '<div class="drs-review-pop">📺 BOWLER REVIEWS!</div>' : ''}
+    ${showLifeEarnedAnim ? '<div class="life-earned-pop">❤️ +1 LIFE EARNED!</div>' : ''}
     <div class="hud-bottom">${bottomHtml}</div>
   `;
 
