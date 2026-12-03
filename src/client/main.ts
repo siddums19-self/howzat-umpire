@@ -707,6 +707,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       streakLifeBurned = true;
       multiplierStreak = 0;
       lifeBurnedThisBall = true;
+      earnedPoints = res.points - 10;
     } else {
       const key = `howzat_guest_best_streak_${matchSettings.pitch}`;
       const prevBest = Number(localStorage.getItem(key) || '0');
@@ -715,8 +716,9 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       }
     }
   }
-  totalPoints += earnedPoints;
-  pendingReplayPoints = earnedPoints;
+  const prevTotal = totalPoints;
+  totalPoints = Math.max(0, totalPoints + earnedPoints);
+  pendingReplayPoints = totalPoints - prevTotal;
   pendingReplayCorrect = res.correct;
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
@@ -732,12 +734,12 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   }
 
   const statusLabel = res.timedOut
-    ? 'TIME OUT (0 pts)'
+    ? `TIME OUT (${earnedPoints} pts)`
     : drs.overturned
       ? `OVERTURNED BY DRS (${earnedPoints} pts)`
       : res.correct
         ? `CORRECT (+${earnedPoints} pts${res.reviewAdjust > 0 ? `, incl. +${res.reviewAdjust} review stood` : ''})`
-        : 'WRONG (0 pts)';
+        : `WRONG (${earnedPoints} pts)`;
 
   const zoneClass = (z: string) =>
     z === 'in_line' || z === 'hitting' || z === 'full_toss'
@@ -770,7 +772,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   const lifeNoteHtml = lifeEarnedThisBall
     ? `<div style="font-size:13px;font-weight:800;color:#15803d;margin-top:4px;">❤️ +1 Life Earned via DRS! (${streakLives} ${streakLives === 1 ? 'life' : 'lives'})</div>`
     : lifeBurnedThisBall
-      ? `<div style="font-size:13px;font-weight:800;color:#b45309;margin-top:4px;">💔 Life Burned! (${streakLives} left · 2.0s timer active · Multiplier reset to 1x)</div>`
+      ? `<div style="font-size:13px;font-weight:800;color:#b45309;margin-top:4px;">💔 Life Burned! (${earnedPoints} pts · ${streakLives} left · 2.0s timer active · Points multiplier reset to 1x)</div>`
       : '';
 
   lastResultHtml = `
@@ -901,7 +903,7 @@ function scoringPopupHtml(): string {
       : '';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life saves your streak, resets multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>`
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -1023,7 +1025,7 @@ function renderHud(caption = ''): void {
           <p style="font-size:13px;margin:0 0 8px 0;opacity:0.9;">From the next ball, <strong>DRS Lives</strong> are active:</p>
           <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
             <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>.</li>
-            <li>Burning a life saves your streak, resets multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+            <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
           </ul>
           <button id="btn-close-streak10" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">OK</button>
         </div>
