@@ -427,6 +427,9 @@ function solveForTarget(ctx: {
     }
   }
 
+  const bailClipUc = realistic && !missesBody && targetTruth === 'UMPIRES_CALL' && randBool(rng, 0.35);
+  const bailClipOut = realistic && !missesBody && targetTruth === 'OUT' && randBool(rng, 0.22);
+
   if (missesBody) {
     const offSide = randBool(rng, 0.65);
     const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
@@ -453,8 +456,12 @@ function solveForTarget(ctx: {
     const maxStumpX = difficulty === 'easy' ? HALF_STUMP_WIDTH * 0.55 : HALF_STUMP_WIDTH * 0.92;
     targetStumpsX = randRange(rng, -maxStumpX, maxStumpX);
   } else if (targetTruth === 'UMPIRES_CALL') {
-    const side = randBool(rng, 0.5) ? 1 : -1;
-    targetStumpsX = side * (HALF_STUMP_WIDTH + randRange(rng, 0.008, BALL_RADIUS * 0.7));
+    if (bailClipUc) {
+      targetStumpsX = randRange(rng, -HALF_STUMP_WIDTH * 0.75, HALF_STUMP_WIDTH * 0.75);
+    } else {
+      const side = randBool(rng, 0.5) ? 1 : -1;
+      targetStumpsX = side * (HALF_STUMP_WIDTH + randRange(rng, 0.008, BALL_RADIUS * 0.7));
+    }
   } else {
     switch (notOutReason) {
       case 'missing_off':
@@ -580,12 +587,15 @@ function solveForTarget(ctx: {
       ? [0.14, STUMP_HEIGHT * 0.72]
       : [0.1, STUMP_HEIGHT * 0.86];
   const highMax = STUMP_HEIGHT + BALL_RADIUS + 0.04;
-  const targetStumpsY =
-    notOutReason === 'missing_high' && targetTruth === 'NOT_OUT'
-      ? isFullToss
-        ? Math.min(highMax, Math.max(natH, highMin))
-        : Math.max(natH, highMin)
-      : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
+  const targetStumpsY = bailClipUc && !isFullToss
+    ? STUMP_HEIGHT + randRange(rng, 0.006, BALL_RADIUS * 0.72)
+    : bailClipOut && !isFullToss
+      ? STUMP_HEIGHT - randRange(rng, 0.012, 0.055)
+      : notOutReason === 'missing_high' && targetTruth === 'NOT_OUT'
+        ? isFullToss
+          ? Math.min(highMax, Math.max(natH, highMin))
+          : Math.max(natH, highMin)
+        : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
 
   for (let iter = 0; iter < 12; iter++) {
     const errX = targetStumpsX - sim.stumpsPos.x;
