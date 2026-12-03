@@ -170,7 +170,7 @@ function getSpinParams(
   const isSkidder = randBool(rng, 0.14);
   const mag = isSkidder ? randRange(rng, 0.15, 0.4) : randRange(rng, 0.75, 1.85) * pitchMult;
   const spinDeviation = turnSign * mag;
-  const driftAccel = -turnSign * randRange(rng, 0.2, 0.65);
+  const driftAccel = -turnSign * randRange(rng, 0.08, 0.28);
   const spinRpm = randRange(rng, 1800, 2600);
 
   return { spinDeviation, driftAccel, spinRpm };
@@ -378,7 +378,6 @@ function solveForTarget(ctx: {
   );
   if (realistic) {
     spinDeviation *= 1.3;
-    driftAccel *= 1.25;
   }
   spinDeviation *= variation.turnMult;
   driftAccel *= variation.driftMult;
@@ -418,6 +417,7 @@ function solveForTarget(ctx: {
     randBool(rng, 0.10);
   if (isFullToss) {
     targetBounceZ = -0.8;
+    padZ = Math.min(padZ, 1.45);
     if (!bowler.isSpinner) {
       // Sweeping late inswing full toss (e.g. Bumrah to Pope)
       swingAccel = intoSign * randRange(rng, 2.2, 3.6) * damp;
@@ -498,7 +498,7 @@ function solveForTarget(ctx: {
   };
 
   let vy = isFullToss
-    ? computeVyForFullToss(notOutReason === 'missing_high' && targetTruth === 'NOT_OUT' ? 0.85 : 0.36)
+    ? computeVyForFullToss(notOutReason === 'missing_high' && targetTruth === 'NOT_OUT' ? 0.78 : 0.36)
     : computeVyForBounceZ(targetBounceZ);
 
   let params: DeliveryParams = {
@@ -562,9 +562,12 @@ function solveForTarget(ctx: {
     : difficulty === 'easy'
       ? [0.14, STUMP_HEIGHT * 0.72]
       : [0.1, STUMP_HEIGHT * 0.86];
+  const highMax = STUMP_HEIGHT + 0.14;
   const targetStumpsY =
     notOutReason === 'missing_high' && targetTruth === 'NOT_OUT'
-      ? Math.max(natH, highMin)
+      ? isFullToss
+        ? Math.min(highMax, Math.max(natH, highMin))
+        : Math.max(natH, highMin)
       : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
 
   for (let iter = 0; iter < 12; iter++) {

@@ -1202,7 +1202,7 @@ function getSpinParams(bowler, batsmanHand, pitchMult, rng) {
   const isSkidder = randBool(rng, 0.14);
   const mag = isSkidder ? randRange(rng, 0.15, 0.4) : randRange(rng, 0.75, 1.85) * pitchMult;
   const spinDeviation = turnSign * mag;
-  const driftAccel = -turnSign * randRange(rng, 0.2, 0.65);
+  const driftAccel = -turnSign * randRange(rng, 0.08, 0.28);
   const spinRpm = randRange(rng, 1800, 2600);
   return { spinDeviation, driftAccel, spinRpm };
 }
@@ -1337,7 +1337,6 @@ function solveForTarget(ctx) {
   );
   if (realistic) {
     spinDeviation *= 1.3;
-    driftAccel *= 1.25;
   }
   spinDeviation *= variation.turnMult;
   driftAccel *= variation.driftMult;
@@ -1361,6 +1360,7 @@ function solveForTarget(ctx) {
   const isFullToss = realistic && !missesBody && !(targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") && attempt < 4 && randBool(rng, 0.1);
   if (isFullToss) {
     targetBounceZ = -0.8;
+    padZ = Math.min(padZ, 1.45);
     if (!bowler.isSpinner) {
       swingAccel = intoSign * randRange(rng, 2.2, 3.6) * damp;
     }
@@ -1424,7 +1424,7 @@ function solveForTarget(ctx) {
     const tF = totalFlightTime * 1.12;
     return (targetY - releasePos.y) / tF + 0.5 * 9.81 * tF;
   };
-  let vy = isFullToss ? computeVyForFullToss(notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? 0.85 : 0.36) : computeVyForBounceZ(targetBounceZ);
+  let vy = isFullToss ? computeVyForFullToss(notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? 0.78 : 0.36) : computeVyForBounceZ(targetBounceZ);
   let params = {
     seed,
     bowler,
@@ -1474,7 +1474,8 @@ function solveForTarget(ctx) {
   const natH = sim.stumpsPos.y;
   const highMin = STUMP_HEIGHT + BALL_RADIUS + (difficulty === "easy" ? BALL_DIAMETER + 0.04 : 0.06);
   const lowBand = isFullToss ? [0.22, STUMP_HEIGHT * 0.86] : difficulty === "easy" ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
-  const targetStumpsY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? Math.max(natH, highMin) : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
+  const highMax = STUMP_HEIGHT + 0.14;
+  const targetStumpsY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? isFullToss ? Math.min(highMax, Math.max(natH, highMin)) : Math.max(natH, highMin) : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
   for (let iter = 0; iter < 12; iter++) {
     const errX = targetStumpsX - sim.stumpsPos.x;
     const errY = targetStumpsY - sim.stumpsPos.y;
