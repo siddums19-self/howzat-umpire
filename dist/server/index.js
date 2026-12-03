@@ -1358,6 +1358,9 @@ function solveForTarget(ctx) {
   let targetBounceZ = randRange(rng, lenLo, lenHi);
   if (targetBounceZ < padZ + 0.22) padZ = Math.max(1.05, targetBounceZ - 0.22);
   const isFullToss = realistic && !missesBody && !(targetTruth === "NOT_OUT" && notOutReason === "outside_leg_pitch") && attempt < 4 && randBool(rng, 0.1);
+  if (isFullToss && bowler.isSpinner && notOutReason === "missing_high") {
+    notOutReason = randBool(rng, 0.5) ? "missing_off" : "missing_leg";
+  }
   if (isFullToss) {
     targetBounceZ = -0.8;
     padZ = Math.min(padZ, 1.45);
@@ -1470,11 +1473,25 @@ function solveForTarget(ctx) {
       params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
       sim = simulateDelivery(params);
     }
+  } else if (isFullToss) {
+    const desiredPadY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? 0.78 : 0.42;
+    for (let k = 0; k < 10; k++) {
+      if (sim.bouncePos !== null) {
+        vy += 0.8;
+      } else {
+        const errPadY = desiredPadY - sim.impactPos.y;
+        if (Math.abs(errPadY) < 0.04) break;
+        vy += Math.max(-0.6, Math.min(0.6, errPadY * 1.1));
+      }
+      vx += (targetStumpsX - sim.stumpsPos.x) / totalFlightTime * 0.6;
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
   }
   const natH = sim.stumpsPos.y;
   const highMin = STUMP_HEIGHT + BALL_RADIUS + (difficulty === "easy" ? BALL_DIAMETER + 0.04 : 0.06);
   const lowBand = isFullToss ? [0.22, STUMP_HEIGHT * 0.86] : difficulty === "easy" ? [0.14, STUMP_HEIGHT * 0.72] : [0.1, STUMP_HEIGHT * 0.86];
-  const highMax = STUMP_HEIGHT + 0.14;
+  const highMax = STUMP_HEIGHT + BALL_RADIUS + 0.04;
   const targetStumpsY = notOutReason === "missing_high" && targetTruth === "NOT_OUT" ? isFullToss ? Math.min(highMax, Math.max(natH, highMin)) : Math.max(natH, highMin) : Math.min(Math.max(natH, lowBand[0]), lowBand[1]);
   for (let iter = 0; iter < 12; iter++) {
     const errX = targetStumpsX - sim.stumpsPos.x;
@@ -1483,12 +1500,12 @@ function solveForTarget(ctx) {
     vx += errX / totalFlightTime * 0.75;
     if (sim.bouncePos !== null) {
       if (isFullToss) {
-        vy += 1.2;
+        vy += 0.8;
       } else {
         vy -= errY * 1.4;
       }
     } else {
-      vy += errY * 1.4;
+      vy += Math.max(-0.4, Math.min(0.4, errY * 0.9));
     }
     params = {
       ...params,
@@ -1539,7 +1556,7 @@ function solveForTarget(ctx) {
       wideLineX
     };
   } else {
-    if (verdict.truth !== targetTruth && attempt < 12) {
+    if ((verdict.truth !== targetTruth || isFullToss && sim.bouncePos !== null) && attempt < 12) {
       return solveForTarget({ ...ctx, attempt: attempt + 1 });
     }
     verdict = {

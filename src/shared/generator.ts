@@ -415,6 +415,9 @@ function solveForTarget(ctx: {
     !(targetTruth === 'NOT_OUT' && notOutReason === 'outside_leg_pitch') &&
     attempt < 4 &&
     randBool(rng, 0.10);
+  if (isFullToss && bowler.isSpinner && notOutReason === 'missing_high') {
+    notOutReason = randBool(rng, 0.5) ? 'missing_off' : 'missing_leg';
+  }
   if (isFullToss) {
     targetBounceZ = -0.8;
     padZ = Math.min(padZ, 1.45);
@@ -550,6 +553,20 @@ function solveForTarget(ctx: {
       params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
       sim = simulateDelivery(params);
     }
+  } else if (isFullToss) {
+    const desiredPadY = notOutReason === 'missing_high' && targetTruth === 'NOT_OUT' ? 0.78 : 0.42;
+    for (let k = 0; k < 10; k++) {
+      if (sim.bouncePos !== null) {
+        vy += 0.8;
+      } else {
+        const errPadY = desiredPadY - sim.impactPos.y;
+        if (Math.abs(errPadY) < 0.04) break;
+        vy += Math.max(-0.6, Math.min(0.6, errPadY * 1.1));
+      }
+      vx += ((targetStumpsX - sim.stumpsPos.x) / totalFlightTime) * 0.6;
+      params = { ...params, releaseVel: { x: vx, y: vy, z: vz } };
+      sim = simulateDelivery(params);
+    }
   }
 
   // Iterative solver: converge stumpsPos.x -> targetStumpsX and stumpsPos.y -> targetStumpsY
@@ -562,7 +579,7 @@ function solveForTarget(ctx: {
     : difficulty === 'easy'
       ? [0.14, STUMP_HEIGHT * 0.72]
       : [0.1, STUMP_HEIGHT * 0.86];
-  const highMax = STUMP_HEIGHT + 0.14;
+  const highMax = STUMP_HEIGHT + BALL_RADIUS + 0.04;
   const targetStumpsY =
     notOutReason === 'missing_high' && targetTruth === 'NOT_OUT'
       ? isFullToss
@@ -580,14 +597,14 @@ function solveForTarget(ctx: {
     if (sim.bouncePos !== null) {
       if (isFullToss) {
         // Keep full toss airborne past the pad
-        vy += 1.2;
+        vy += 0.8;
       } else {
         // Bounced: to lower stumpsPos.y, bounce closer to stumps -> vy less negative (+errY decreases vy, -errY increases vy)
         vy -= errY * 1.4;
       }
     } else {
-      // Full toss: to lower stumpsPos.y, vy more negative
-      vy += errY * 1.4;
+      // Full toss: gently adjust without overshooting into a bounce
+      vy += Math.max(-0.4, Math.min(0.4, errY * 0.9));
     }
 
     params = {
@@ -648,8 +665,8 @@ function solveForTarget(ctx: {
       wideLineX,
     };
   } else {
-    // If the achieved verdict doesn't match targetTruth (or Easy got UMPIRES_CALL), retry cleanly
-    if (verdict.truth !== targetTruth && attempt < 12) {
+    // If the achieved verdict doesn't match targetTruth (or a full toss bounced), retry cleanly
+    if ((verdict.truth !== targetTruth || (isFullToss && sim.bouncePos !== null)) && attempt < 12) {
       return solveForTarget({ ...ctx, attempt: attempt + 1 });
     }
     verdict = {
