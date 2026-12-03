@@ -702,12 +702,12 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       }
     }
   } else if (matchSettings.streakMode) {
-    if (streakLives > 0) {
+    if (streakLives > 0 && !drs.overturned) {
       streakLives--;
       streakLifeBurned = true;
       multiplierStreak = 0;
       lifeBurnedThisBall = true;
-      earnedPoints = res.points - 10;
+      earnedPoints = -10;
     } else {
       const key = `howzat_guest_best_streak_${matchSettings.pitch}`;
       const prevBest = Number(localStorage.getItem(key) || '0');
@@ -897,13 +897,9 @@ function scoringPopupHtml(): string {
     : matchSettings.streakMode
       ? 'Streak Challenge'
       : 'Quick Play';
-  const widesLine =
-    matchSettings.callMode === 'lbw_wides'
-      ? `<li><strong>Wide / Fair:</strong> Balls missing the body show <em>WIDE / FAIR</em>; Wides add an extra ball.</li>`
-      : '';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>`
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run. <strong>Overturned DRS</strong> ends your streak immediately.</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -916,10 +912,9 @@ function scoringPopupHtml(): string {
         <li><strong>Standard Call (${FAST_DECISION_THRESHOLD.toFixed(1)}s – ${DECISION_TIME_LIMIT.toFixed(1)}s):</strong> +3 pts</li>
         <li><strong>Wrong / Time Out:</strong> 0 pts</li>
         <li><strong>DRS Review:</strong> +2 pts if stands · -2 pts if overturned</li>
-        ${mpActive ? '' : '<li><strong>360° Trajectory View:</strong> After replay, drag the screen to rotate around the ball path.</li>'}
-        ${widesLine}
         ${streakLine}
         ${mpLine}
+        ${mpActive ? '' : '<li><strong>360° Trajectory View:</strong> After replay, drag the screen to rotate around the ball path.</li>'}
       </ul>
       <button id="btn-close-scoring" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">Got it</button>
     </div>
@@ -1026,6 +1021,7 @@ function renderHud(caption = ''): void {
           <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
             <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>.</li>
             <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+            <li><strong>Overturned DRS</strong> ends your streak immediately without using lives.</li>
           </ul>
           <button id="btn-close-streak10" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">OK</button>
         </div>
@@ -1234,7 +1230,7 @@ function renderHud(caption = ''): void {
     : '';
   const camButtons = canChangeCam
     ? `<div style="display:flex;gap:6px;margin-top:4px;pointer-events:auto;flex-wrap:wrap;">
-        ${(['fpv', 'broadcast', 'keeper', 'square_leg'] as CameraView[])
+        ${(['fpv', 'broadcast', 'keeper'] as CameraView[])
           .map(
             (v) =>
               `<button data-cam="${v}" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.25);background:${scene.getCameraView() === v ? '#2563eb' : 'rgba(15,23,42,0.75)'};color:#fff;font-size:11px;cursor:pointer;">${v.replace('_', ' ')}</button>`

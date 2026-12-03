@@ -448,7 +448,6 @@ export class MenuOverlay {
               <option value="fpv">Umpire FPV</option>
               <option value="broadcast">Broadcast</option>
               <option value="keeper">Keeper</option>
-              <option value="square_leg">Square-leg</option>
             </select>
           </div>
         </div>
@@ -938,7 +937,7 @@ export class MenuOverlay {
             <option value="1">1 Over</option><option value="3" selected>3 Overs</option><option value="5">5 Overs</option>
           </select>
           <select class="form-select" id="mp-cam">
-            <option value="fpv">Umpire FPV</option><option value="broadcast">Broadcast</option><option value="keeper">Keeper</option><option value="square_leg">Square-leg</option>
+            <option value="fpv">Umpire FPV</option><option value="broadcast">Broadcast</option><option value="keeper">Keeper</option>
           </select>
         </div>
         <button class="menu-btn" id="btn-mp-create">Create Room</button>

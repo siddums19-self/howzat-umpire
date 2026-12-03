@@ -2,7 +2,7 @@ export type Conditions = 'day' | 'night' | 'overcast';
 export type PitchType = 'green' | 'dusty' | 'bouncy' | 'flat';
 export type MatchFormat = 'test' | 'limited';
 export type Difficulty = 'easy' | 'realistic';
-export type CameraView = 'fpv' | 'broadcast' | 'keeper' | 'square_leg';
+export type CameraView = 'fpv' | 'broadcast' | 'keeper';
 export type CallMode = 'lbw_only' | 'lbw_wides';
 
 export type BowlerArm = 'right' | 'left';

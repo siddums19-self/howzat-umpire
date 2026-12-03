@@ -111,13 +111,6 @@ export class CameraController {
         this.camera.lookAt(this.smoothTarget);
         break;
       }
-      case 'square_leg': {
-        const leg = this.src.getLegSign();
-        this.setFov(30);
-        this.camera.position.set(leg * 17, 1.65, 1.4);
-        this.camera.lookAt(0, 0.85, 1.4);
-        break;
-      }
     }
   }
 }
