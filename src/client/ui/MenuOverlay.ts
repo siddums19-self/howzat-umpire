@@ -175,7 +175,7 @@ export class MenuOverlay {
     this.el.innerHTML = `
       <div class="menu-card">
         <h1 class="menu-title">HOWZAT! The Umpire's Call</h1>
-        <p class="menu-sub">You are the on-field umpire. 5 seconds to judge every LBW.</p>
+        <p class="menu-sub">You are the on-field umpire. ${DECISION_TIME_LIMIT} seconds to judge every LBW.</p>
         <form id="login-form">
           <div class="form-group">
             <label>Email</label>
@@ -390,11 +390,10 @@ export class MenuOverlay {
         <p class="menu-sub">${this.isGuest ? 'Guest session (stats not saved)' : 'Custom match setup'}</p>
         <div class="menu-grid">
           <div class="form-group">
-            <label>Conditions</label>
-            <select class="form-select" id="qp-cond">
-              <option value="day">Day</option>
-              <option value="night">Night (Floodlights)</option>
-              <option value="overcast">Overcast</option>
+            <label>Format / Kit</label>
+            <select class="form-select" id="qp-format">
+              <option value="test">Test (White / Red Ball)</option>
+              <option value="limited">Limited Overs (Sky-Blue / White)</option>
             </select>
           </div>
           <div class="form-group">
@@ -409,16 +408,11 @@ export class MenuOverlay {
             <div id="qp-pitch-err" style="display:none;color:#f87171;font-size:12px;margin-top:4px;font-weight:600;">Please select a pitch type.</div>
           </div>
           <div class="form-group">
-            <label>Format / Kit</label>
-            <select class="form-select" id="qp-format">
-              <option value="test">Test (White / Red Ball)</option>
-              <option value="limited">Limited Overs (Sky-Blue / White)</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Overs</label>
-            <select class="form-select" id="qp-overs" disabled style="opacity:0.45;cursor:not-allowed;">
-              <option value="" selected></option>
+            <label>Conditions</label>
+            <select class="form-select" id="qp-cond">
+              <option value="day">Day</option>
+              <option value="night">Night (Floodlights)</option>
+              <option value="overcast">Overcast</option>
             </select>
           </div>
           <div class="form-group">
@@ -433,6 +427,12 @@ export class MenuOverlay {
             <select class="form-select" id="qp-calls">
               <option value="lbw_wides" selected>LBW and Wides</option>
               <option value="lbw_only">LBW Only</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Overs</label>
+            <select class="form-select" id="qp-overs" disabled style="opacity:0.45;cursor:not-allowed;">
+              <option value="" selected>N/A</option>
             </select>
           </div>
           <div class="form-group">
@@ -461,11 +461,12 @@ export class MenuOverlay {
     const modeEl = document.getElementById('qp-mode') as HTMLSelectElement | null;
     const oversEl = document.getElementById('qp-overs') as HTMLSelectElement | null;
     const diffEl = document.getElementById('qp-diff') as HTMLSelectElement | null;
+    const callsEl = document.getElementById('qp-calls') as HTMLSelectElement | null;
     const syncModeState = () => {
       if (!modeEl || !oversEl) return;
       const isStreak = modeEl.value === 'streak';
       if (isStreak) {
-        oversEl.innerHTML = `<option value="" selected></option>`;
+        oversEl.innerHTML = `<option value="" selected>N/A</option>`;
         oversEl.disabled = true;
         oversEl.style.opacity = '0.45';
         oversEl.style.cursor = 'not-allowed';
@@ -474,6 +475,12 @@ export class MenuOverlay {
           diffEl.disabled = true;
           diffEl.style.opacity = '0.45';
           diffEl.style.cursor = 'not-allowed';
+        }
+        if (callsEl) {
+          callsEl.value = 'lbw_wides';
+          callsEl.disabled = true;
+          callsEl.style.opacity = '0.45';
+          callsEl.style.cursor = 'not-allowed';
         }
       } else {
         oversEl.innerHTML = `
@@ -488,6 +495,11 @@ export class MenuOverlay {
           diffEl.disabled = false;
           diffEl.style.opacity = '1';
           diffEl.style.cursor = 'pointer';
+        }
+        if (callsEl) {
+          callsEl.disabled = false;
+          callsEl.style.opacity = '1';
+          callsEl.style.cursor = 'pointer';
         }
       }
     };
@@ -519,7 +531,7 @@ export class MenuOverlay {
         overs: (oversVal === 1 || oversVal === 3 || oversVal === 5 ? oversVal : 1) as 1 | 3 | 5,
         difficulty: streakMode ? 'realistic' : ((document.getElementById('qp-diff') as HTMLSelectElement).value as Difficulty),
         camera: (document.getElementById('qp-cam') as HTMLSelectElement).value as CameraView,
-        callMode: (document.getElementById('qp-calls') as HTMLSelectElement).value as CallMode,
+        callMode: streakMode ? 'lbw_wides' : ((document.getElementById('qp-calls') as HTMLSelectElement).value as CallMode),
         streakMode,
       };
       this.hide();
@@ -910,23 +922,23 @@ export class MenuOverlay {
           <input class="form-input" id="mp-create-code" maxlength="10" placeholder="Leave blank to auto-generate" style="text-transform:uppercase;" />
         </div>
         <div class="menu-grid">
-          <select class="form-select" id="mp-cond">
-            <option value="day">Day</option><option value="night">Night</option><option value="overcast">Overcast</option>
+          <select class="form-select" id="mp-format">
+            <option value="test">Test</option><option value="limited">Limited</option>
           </select>
           <select class="form-select" id="mp-pitch">
             <option value="flat">Flat</option><option value="green">Green</option><option value="dusty">Dusty</option><option value="bouncy">Bouncy</option>
           </select>
-          <select class="form-select" id="mp-format">
-            <option value="test">Test</option><option value="limited">Limited</option>
+          <select class="form-select" id="mp-cond">
+            <option value="day">Day</option><option value="night">Night</option><option value="overcast">Overcast</option>
+          </select>
+          <select class="form-select" id="mp-calls">
+            <option value="lbw_wides" selected>LBW and Wides</option><option value="lbw_only">LBW Only</option>
           </select>
           <select class="form-select" id="mp-overs">
             <option value="1">1 Over</option><option value="3" selected>3 Overs</option><option value="5">5 Overs</option>
           </select>
           <select class="form-select" id="mp-cam">
             <option value="fpv">Umpire FPV</option><option value="broadcast">Broadcast</option><option value="keeper">Keeper</option><option value="square_leg">Square-leg</option>
-          </select>
-          <select class="form-select" id="mp-calls">
-            <option value="lbw_wides" selected>LBW and Wides</option><option value="lbw_only">LBW Only</option>
           </select>
         </div>
         <button class="menu-btn" id="btn-mp-create">Create Room</button>

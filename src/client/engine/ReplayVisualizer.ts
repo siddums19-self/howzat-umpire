@@ -315,11 +315,7 @@ export class ReplayVisualizer {
             ? 'OUTSIDE OFF'
             : 'OUTSIDE LEG';
     const pitchColor =
-      v.pitching === 'in_line' || v.pitching === 'full_toss'
-        ? '#ef4444'
-        : v.pitching === 'outside_off'
-          ? '#f59e0b'
-          : '#22c55e';
+      v.pitching === 'outside_leg' ? '#22c55e' : '#ef4444';
 
     const impactLabel =
       v.impact === 'in_line'
