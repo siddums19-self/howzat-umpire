@@ -50,6 +50,8 @@ let streakLifeBurned = false;
 let multiplierStreak = 0;
 let showLifeEarnedAnim = false;
 let lifeEarnedTimer = 0;
+let streak10Shown = false;
+let showStreak10Popup = false;
 let streakSubmitted = false;
 let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
 let streakLbPitch: PitchType = 'green';
@@ -415,6 +417,8 @@ function startMatch(settings: MatchSettings): void {
   streakLifeBurned = false;
   multiplierStreak = 0;
   showLifeEarnedAnim = false;
+  streak10Shown = false;
+  showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
   streakSubmitted = false;
   streakPeriod = 'daily';
@@ -436,6 +440,8 @@ function startMatch(settings: MatchSettings): void {
 function leaveMatch(): void {
   showScoringPopup = false;
   showLifeEarnedAnim = false;
+  streak10Shown = false;
+  showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
   window.clearInterval(mpLobbyTimer);
   window.clearInterval(mpOverTimer);
@@ -679,6 +685,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   let earnedPoints = res.points;
   let lifeEarnedThisBall = false;
   let lifeBurnedThisBall = false;
+  let streak10Unlocked = false;
   if (res.correct) {
     correctCount++;
     if (matchSettings.streakMode) {
@@ -688,6 +695,10 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       if (currentStreak >= 10 && drs.reviewed && drs.banner === 'Decision stands') {
         streakLives++;
         lifeEarnedThisBall = true;
+      }
+      if (!streak10Shown && currentStreak >= 10) {
+        streak10Shown = true;
+        streak10Unlocked = true;
       }
     }
   } else if (matchSettings.streakMode) {
@@ -792,8 +803,11 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
           window.clearTimeout(lifeEarnedTimer);
           lifeEarnedTimer = window.setTimeout(() => {
             showLifeEarnedAnim = false;
+            if (streak10Unlocked && uiState === 'result') showStreak10Popup = true;
             if (uiState === 'result') renderHud();
           }, 1300);
+        } else if (streak10Unlocked && uiState === 'result') {
+          showStreak10Popup = true;
         }
         renderHud();
       }
@@ -887,7 +901,7 @@ function scoringPopupHtml(): string {
       : '';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life resets multiplier to <strong>1x</strong> and drops timer to <strong>2.0s</strong> (5 pts/call).</li>`
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life saves your streak, resets multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -1002,7 +1016,21 @@ function renderHud(caption = ''): void {
   } else if (uiState === 'replay') {
     centerHtml = `<div class="hud-pill" style="font-weight:700;">Ball Tracking Replay (0.4x)</div>`;
   } else if (uiState === 'result') {
-    centerHtml = hideResultCard ? '' : lastResultHtml;
+    centerHtml = showStreak10Popup
+      ? `
+        <div class="result-card streak-milestone-card" style="max-width:340px;text-align:left;pointer-events:auto;">
+          <div style="font-size:19px;font-weight:900;margin-bottom:6px;text-align:center;color:#b45309;">🔥 Streak 10 Reached!</div>
+          <p style="font-size:13px;margin:0 0 8px 0;opacity:0.9;">From the next ball, <strong>DRS Lives</strong> are active:</p>
+          <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
+            <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>.</li>
+            <li>Burning a life saves your streak, resets multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+          </ul>
+          <button id="btn-close-streak10" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">OK</button>
+        </div>
+      `
+      : hideResultCard
+        ? ''
+        : lastResultHtml;
   } else if (uiState === 'match_over') {
     if (mpActive && mpStandings.length > 0) {
       const rows = mpStandings
@@ -1133,7 +1161,7 @@ function renderHud(caption = ''): void {
   } else if (mpActive && uiState === 'result') {
     bottomHtml = `<div class="bottom-actions"><button id="btn-mp-next" class="btn btn-primary" ${mpWaitingOthers ? 'disabled' : ''}>${mpNextLabel()}</button></div>`;
   } else if (!mpActive && (uiState === 'ready' || uiState === 'result')) {
-    if (!showLifeEarnedAnim) {
+    if (!showLifeEarnedAnim && !showStreak10Popup) {
       const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
       bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
     }
@@ -1239,6 +1267,11 @@ function renderHud(caption = ''): void {
   `;
 
   document.getElementById('btn-bowl')?.addEventListener('click', bowlNextBall);
+  document.getElementById('btn-close-streak10')?.addEventListener('click', () => {
+    audio.playUiClick();
+    showStreak10Popup = false;
+    renderHud();
+  });
   document.getElementById('btn-mp-lobby-start')?.addEventListener('click', () => {
     audio.unlock();
     audio.playUiClick();
