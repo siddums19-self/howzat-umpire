@@ -142,6 +142,13 @@ let overViewReturn: UiState = 'result';
 let uiState: UiState = 'ready';
 let decisionStartMs = 0;
 let decisionTimerRaf = 0;
+let decisionTimeoutId = 0;
+
+function stopDecisionTimer(): void {
+  cancelAnimationFrame(decisionTimerRaf);
+  window.clearTimeout(decisionTimeoutId);
+  decisionTimeoutId = 0;
+}
 let lastResultHtml = '';
 let fpsText = '60 fps (auto)';
 let contextLost = false;
@@ -301,7 +308,7 @@ const menu = new MenuOverlay(
           window.clearInterval(mpOverBreakTimer);
           mpOverBreakTimer = 0;
           mpNextOverAt = 0;
-          cancelAnimationFrame(decisionTimerRaf);
+          stopDecisionTimer();
           mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
           if (!mpOverTimer && mpOverDeadlineAt > 0) {
             mpOverTimer = window.setInterval(() => {
@@ -349,7 +356,7 @@ const menu = new MenuOverlay(
           renderHud();
         } else if (t === 'over_ended') {
           clearMpNextCountdown();
-          cancelAnimationFrame(decisionTimerRaf);
+          stopDecisionTimer();
           if (uiState === 'bowling' || uiState === 'appeal' || uiState === 'deciding' || uiState === 'replay') {
             scene.abortToIdle();
           }
@@ -453,7 +460,7 @@ function leaveMatch(): void {
   mpRoomCode = '';
   mpMyId = '';
   mpLobby = null;
-  cancelAnimationFrame(decisionTimerRaf);
+  stopDecisionTimer();
   clearMpNextCountdown();
   if (mpActive) {
     mpClient?.close();
@@ -485,7 +492,16 @@ function goHome(): void {
     scene.setPaused(false);
     // the dialog's time doesn't count against the umpire
     decisionStartMs += performance.now() - t0;
-    if (!ok) return;
+    if (!ok) {
+      if (uiState === 'deciding') {
+        const remMs = Math.max(0, activeDecisionLimit() * 1000 - (performance.now() - decisionStartMs));
+        window.clearTimeout(decisionTimeoutId);
+        decisionTimeoutId = window.setTimeout(() => {
+          if (uiState === 'deciding') submitDecision(null, activeDecisionLimit());
+        }, remMs);
+      }
+      return;
+    }
   }
   leaveMatch();
 }
@@ -496,9 +512,12 @@ function activeDecisionLimit(): number {
 
 function startDecisionTimer(): void {
   showScoringPopup = false;
-  cancelAnimationFrame(decisionTimerRaf);
+  stopDecisionTimer();
   const limit = activeDecisionLimit();
   const urgentAt = limit <= 2.0 ? 1.0 : 2.0;
+  decisionTimeoutId = window.setTimeout(() => {
+    if (uiState === 'deciding') submitDecision(null, limit);
+  }, limit * 1000);
   const tick = () => {
     if (uiState !== 'deciding') return;
     const elapsed = (performance.now() - decisionStartMs) / 1000;
@@ -658,12 +677,18 @@ async function persistAfterBall(
 
 function submitDecision(decision: UmpireDecision | null, overrideTime?: number): void {
   if (uiState !== 'deciding' || !currentVerdict || !currentParams) return;
-  cancelAnimationFrame(decisionTimerRaf);
+  stopDecisionTimer();
 
-  const elapsed =
+  const limit = activeDecisionLimit();
+  const rawElapsed =
     overrideTime !== undefined
       ? overrideTime
       : (performance.now() - decisionStartMs) / 1000;
+  if (overrideTime === undefined && rawElapsed > limit) {
+    submitDecision(null, limit);
+    return;
+  }
+  const elapsed = Math.min(limit, Math.max(0, rawElapsed));
 
   const drs = resolveDRS({
     seed: currentParams.seed,
@@ -741,26 +766,33 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
         ? `CORRECT (+${earnedPoints} pts${res.reviewAdjust > 0 ? `, incl. +${res.reviewAdjust} review stood` : ''})`
         : `WRONG (${earnedPoints} pts)`;
 
-  const zoneClass = (z: string) =>
-    z === 'in_line' || z === 'hitting' || z === 'full_toss'
-      ? 'drs-green'
-      : z === 'umpires_call'
+  const pitchClass = currentVerdict.pitching === 'outside_leg' ? 'drs-green' : 'drs-red';
+  const impactClass =
+    currentVerdict.impact === 'in_line' || (currentVerdict.impact === 'outside_off' && !currentVerdict.shotOffered)
+      ? 'drs-red'
+      : currentVerdict.impact === 'umpires_call'
         ? 'drs-amber'
-        : 'drs-red';
+        : 'drs-green';
+  const wicketsClass =
+    currentVerdict.wickets === 'hitting' ? 'drs-red' : currentVerdict.wickets === 'umpires_call' ? 'drs-amber' : 'drs-green';
   const fmtZone = (z: string) => z.replace('_', ' ').toUpperCase();
+  const impactText =
+    currentVerdict.impact === 'outside_off' && !currentVerdict.shotOffered
+      ? 'NO SHOT · OFF'
+      : fmtZone(currentVerdict.impact);
 
   const drsPanelsHtml = drs.reviewed
     ? `
       <div class="drs-panels">
-        <div class="drs-panel ${zoneClass(currentVerdict.pitching)}">
+        <div class="drs-panel ${pitchClass}">
           <div class="drs-panel-label">Pitching</div>
           <div class="drs-panel-val">${fmtZone(currentVerdict.pitching)}</div>
         </div>
-        <div class="drs-panel ${zoneClass(currentVerdict.impact)}">
+        <div class="drs-panel ${impactClass}">
           <div class="drs-panel-label">Impact</div>
-          <div class="drs-panel-val">${fmtZone(currentVerdict.impact)}</div>
+          <div class="drs-panel-val">${impactText}</div>
         </div>
-        <div class="drs-panel ${zoneClass(currentVerdict.wickets)}">
+        <div class="drs-panel ${wicketsClass}">
           <div class="drs-panel-label">Wickets</div>
           <div class="drs-panel-val">${fmtZone(currentVerdict.wickets)}</div>
         </div>
