@@ -560,16 +560,9 @@ function resolveDRS(input) {
     };
   }
   const rng = mulberry32(hashSeed(seed, 202));
-  if (decision !== "NOT_OUT") {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState
-    };
-  }
-  if (drsState.fieldingReviews <= 0 || rng() >= 0.4) {
+  const reviewingTeam = decision === "OUT" ? "batting" : "fielding";
+  const reviewsLeft = Math.min(drsState.battingReviews, drsState.fieldingReviews);
+  if (reviewsLeft <= 0 || rng() >= 0.4) {
     return {
       reviewed: false,
       reviewingTeam: null,
@@ -579,28 +572,29 @@ function resolveDRS(input) {
     };
   }
   if (verdict.truth === "UMPIRES_CALL") {
-    nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
     return {
       reviewed: true,
-      reviewingTeam: "fielding",
+      reviewingTeam,
       banner: "Umpire's call",
       overturned: false,
       nextDrsState
     };
   }
-  if (verdict.truth === "OUT") {
+  const overturned = verdict.truth !== decision;
+  if (overturned) {
     return {
       reviewed: true,
-      reviewingTeam: "fielding",
+      reviewingTeam,
       banner: "Decision overturned",
       overturned: true,
       nextDrsState
     };
   }
-  nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+  nextDrsState.battingReviews = 0;
+  nextDrsState.fieldingReviews = 0;
   return {
     reviewed: true,
-    reviewingTeam: "fielding",
+    reviewingTeam,
     banner: "Decision stands",
     overturned: false,
     nextDrsState

@@ -75,19 +75,11 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
 
   const rng = mulberry32(hashSeed(seed, 202));
 
-  // Only Bowler (fielding side) reviews are enabled (on NOT_OUT decisions)
-  if (decision !== 'NOT_OUT') {
-    return {
-      reviewed: false,
-      reviewingTeam: null,
-      banner: null,
-      overturned: false,
-      nextDrsState,
-    };
-  }
+  // Batter reviews on OUT calls; Bowler reviews on NOT_OUT calls (shared 1/1 per over)
+  const reviewingTeam: 'batting' | 'fielding' = decision === 'OUT' ? 'batting' : 'fielding';
+  const reviewsLeft = Math.min(drsState.battingReviews, drsState.fieldingReviews);
 
-  // decision === 'NOT_OUT': Fielding side reviews with ~40% probability
-  if (drsState.fieldingReviews <= 0 || rng() >= 0.4) {
+  if (reviewsLeft <= 0 || rng() >= 0.4) {
     return {
       reviewed: false,
       reviewingTeam: null,
@@ -98,31 +90,34 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
   }
 
   if (verdict.truth === 'UMPIRES_CALL') {
-    nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+    // ICC rule: Umpire's call retains the review (1 -> 1)
     return {
       reviewed: true,
-      reviewingTeam: 'fielding',
+      reviewingTeam,
       banner: "Umpire's call",
       overturned: false,
       nextDrsState,
     };
   }
 
-  if (verdict.truth === 'OUT') {
-    // Successful review: keep review!
+  const overturned = verdict.truth !== decision;
+  if (overturned) {
+    // Successful review: retain review (1 -> 1)
     return {
       reviewed: true,
-      reviewingTeam: 'fielding',
+      reviewingTeam,
       banner: 'Decision overturned',
       overturned: true,
       nextDrsState,
     };
   }
 
-  nextDrsState.fieldingReviews = Math.max(0, nextDrsState.fieldingReviews - 1);
+  // Decision stands: shared over review is burnt (1 -> 0)
+  nextDrsState.battingReviews = 0;
+  nextDrsState.fieldingReviews = 0;
   return {
     reviewed: true,
-    reviewingTeam: 'fielding',
+    reviewingTeam,
     banner: 'Decision stands',
     overturned: false,
     nextDrsState,

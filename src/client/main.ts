@@ -1247,7 +1247,7 @@ function renderHud(caption = ''): void {
     <div class="hud-top">
       <div class="hud-pill hud-stats">
         <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak} &nbsp;|&nbsp; <strong>❤️:</strong> ${streakLives}${streakLifeBurned ? ' &nbsp;|&nbsp; <strong>⚡2.0s</strong>' : ''}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
-        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: Bowl ${drsState.fieldingReviews}/1</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: ${Math.min(drsState.battingReviews, drsState.fieldingReviews)}/1</div>
         ${camButtons}
       </div>
       <div class="hud-top-right">
@@ -1263,7 +1263,7 @@ function renderHud(caption = ''): void {
       ${hintHtml}
       ${centerHtml}
     </div>
-    ${uiState === 'drs_intro' && lastDrsOutcome ? '<div class="drs-review-pop">📺 BOWLER REVIEWS!</div>' : ''}
+    ${uiState === 'drs_intro' && lastDrsOutcome ? `<div class="drs-review-pop">${lastDrsOutcome.reviewingTeam === 'batting' ? '📺 BATTER REVIEWS!' : '📺 BOWLER REVIEWS!'}</div>` : ''}
     ${showLifeEarnedAnim ? '<div class="life-earned-pop">❤️ +1 LIFE EARNED!</div>' : ''}
     <div class="hud-bottom">${bottomHtml}</div>
   `;

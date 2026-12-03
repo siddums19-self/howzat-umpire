@@ -42,7 +42,7 @@ describe('DRS Engine (Section 11 & 17)', () => {
     }
   });
 
-  it('only bowler reviews NOT_OUT ~40% (no batsman reviews on OUT)', () => {
+  it('both batter (OUT) and bowler (NOT_OUT) review ~40% on non-obvious calls', () => {
     let batReviews = 0;
     let fieldReviews = 0;
     const trials = 1000;
@@ -54,7 +54,10 @@ describe('DRS Engine (Section 11 & 17)', () => {
         verdict: makeVerdict({ truth: 'OUT', minMargin: 0.02 }),
         drsState: createInitialDrsState(),
       });
-      if (r1.reviewed) batReviews++;
+      if (r1.reviewed) {
+        expect(r1.reviewingTeam).toBe('batting');
+        batReviews++;
+      }
 
       const r2 = resolveDRS({
         seed: i * 17 + 2,
@@ -62,15 +65,19 @@ describe('DRS Engine (Section 11 & 17)', () => {
         verdict: makeVerdict({ truth: 'NOT_OUT', minMargin: 0.02 }),
         drsState: createInitialDrsState(),
       });
-      if (r2.reviewed) fieldReviews++;
+      if (r2.reviewed) {
+        expect(r2.reviewingTeam).toBe('fielding');
+        fieldReviews++;
+      }
     }
 
-    expect(batReviews).toBe(0);
+    expect(batReviews / trials).toBeGreaterThan(0.33);
+    expect(batReviews / trials).toBeLessThan(0.47);
     expect(fieldReviews / trials).toBeGreaterThan(0.33);
     expect(fieldReviews / trials).toBeLessThan(0.47);
   });
 
-  it('retains bowler review on successful overturn, loses on unsuccessful or UMPIRES_CALL', () => {
+  it('retains review on overturn and UMPIRES_CALL, burns shared 1/1 review on Decision stands', () => {
     let triggerSeed = 1;
     for (let s = 1; s < 100; s++) {
       const test = resolveDRS({
@@ -94,9 +101,10 @@ describe('DRS Engine (Section 11 & 17)', () => {
     });
     expect(success.overturned).toBe(true);
     expect(success.nextDrsState.fieldingReviews).toBe(1);
+    expect(success.nextDrsState.battingReviews).toBe(1);
     expect(scoreDecision('NOT_OUT', 1.2, 'OUT', success).points).toBe(-2);
 
-    // Umpire's call -> loses review (1 -> 0), decision stands
+    // Umpire's call -> retains review (1 -> 1), decision stands
     const uc = resolveDRS({
       seed: triggerSeed,
       decision: 'NOT_OUT',
@@ -105,14 +113,28 @@ describe('DRS Engine (Section 11 & 17)', () => {
     });
     expect(uc.overturned).toBe(false);
     expect(uc.banner).toBe("Umpire's call");
-    expect(uc.nextDrsState.fieldingReviews).toBe(0);
+    expect(uc.nextDrsState.fieldingReviews).toBe(1);
+    expect(uc.nextDrsState.battingReviews).toBe(1);
 
-    // Cannot review again in same over when reviews == 0
+    // Unsuccessful review (Decision stands) -> burns shared review (1 -> 0) for both sides
+    const stands = resolveDRS({
+      seed: triggerSeed,
+      decision: 'OUT',
+      verdict: makeVerdict({ truth: 'OUT' }),
+      drsState: createInitialDrsState(),
+    });
+    expect(stands.overturned).toBe(false);
+    expect(stands.banner).toBe('Decision stands');
+    expect(stands.reviewingTeam).toBe('batting');
+    expect(stands.nextDrsState.battingReviews).toBe(0);
+    expect(stands.nextDrsState.fieldingReviews).toBe(0);
+
+    // Cannot review again in same over when shared pool == 0
     const noMore = resolveDRS({
       seed: triggerSeed,
       decision: 'NOT_OUT',
       verdict: makeVerdict({ truth: 'OUT' }),
-      drsState: uc.nextDrsState,
+      drsState: stands.nextDrsState,
     });
     expect(noMore.reviewed).toBe(false);
   });
