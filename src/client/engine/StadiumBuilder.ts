@@ -1382,17 +1382,17 @@ export class StadiumBuilder {
       this.cloudMat.opacity = 1;
       this.cloudMat.color.setHex(0xffffff);
       this.scene.fog = new THREE.Fog(0x141c30, 150, 430);
-      this.hemiLight.color.setHex(0xbcd0f0);
-      this.hemiLight.groundColor.setHex(0x23401f);
-      this.hemiLight.intensity = 0.75;
-      // floodlights: two strong, softer key lights => multiple soft shadows
+      this.hemiLight.color.setHex(0xdbeafe);
+      this.hemiLight.groundColor.setHex(0x476842);
+      this.hemiLight.intensity = 1.25;
+      // floodlights: balanced ambient fill + softer key/fill lights to avoid blown highlights & harsh black shadows
       this.sunLight.color.setHex(0xf1f5ff);
-      this.sunLight.intensity = 2.1;
+      this.sunLight.intensity = 1.35;
       this.sunLight.position.set(34, 50, GC_Z + 34);
       this.sunLight.castShadow = shadowsEnabled;
       this.sunLight.shadow.radius = 5;
       this.fillLight.color.setHex(0xf1f5ff);
-      this.fillLight.intensity = 1.5;
+      this.fillLight.intensity = 1.05;
       this.fillLight.position.set(-34, 50, GC_Z - 34);
       this.fillLight.castShadow = shadowsEnabled && highQuality;
       this.fillLight.shadow.radius = 5;
