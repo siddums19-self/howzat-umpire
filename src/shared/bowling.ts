@@ -147,7 +147,7 @@ export function lengthRange(key: LengthKey, spinner: boolean): [number, number] 
         return [3.0, 4.6];
       case 'back_of_length':
       case 'short':
-        return [4.6, 6.2];
+        return [4.4, 5.2];
     }
   }
   switch (key) {

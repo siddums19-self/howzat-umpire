@@ -778,7 +778,7 @@ function lengthRange(key, spinner) {
         return [3, 4.6];
       case "back_of_length":
       case "short":
-        return [4.6, 6.2];
+        return [4.4, 5.2];
     }
   }
   switch (key) {
@@ -1239,7 +1239,7 @@ function getPitchPhysics(pitch, isSpinner, rng, testDay) {
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
-        spinMult: 1.85
+        spinMult: 1.55
       };
       break;
     case "bouncy":
@@ -1467,11 +1467,10 @@ function solveForTarget(ctx) {
     spinDeviation *= 1.3;
   }
   if (testDay && testDay >= 4) {
-    driftAccel *= testDay === 5 ? 1.25 : 1.12;
+    driftAccel *= testDay === 5 ? 1.15 : 1.08;
   }
-  spinDeviation = Math.max(-3.8, Math.min(3.8, spinDeviation * variation.turnMult * damp));
-  driftAccel *= variation.driftMult;
-  driftAccel *= damp;
+  spinDeviation = Math.max(-2.75, Math.min(2.75, spinDeviation * variation.turnMult * damp));
+  driftAccel = Math.max(-0.22, Math.min(0.22, driftAccel * variation.driftMult * damp));
   const ageSeamMult = ballAge === "new" ? 1.15 : ballAge === "old" ? 0.72 : 1;
   let seamDeviation = bowler.isSpinner ? 0 : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1) * ageSeamMult) * damp;
   seamDeviation *= variation.seamMult;
@@ -1502,9 +1501,9 @@ function solveForTarget(ctx) {
   const bailClipUc = realistic && !missesBody && targetTruth === "UMPIRES_CALL" && randBool(rng, tighterCalls ? 0.42 : 0.35);
   const bailClipOut = realistic && !missesBody && targetTruth === "OUT" && randBool(rng, tighterCalls ? 0.28 : 0.22);
   if (missesBody) {
-    const offSide = randBool(rng, 0.65);
-    const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
-    wideLineX = offSide ? -legSign * WIDE_OFF_OFFSET : legSign * WIDE_LEG_OFFSET;
+    const offSide = true;
+    const baseLine = WIDE_OFF_OFFSET;
+    wideLineX = -legSign * WIDE_OFF_OFFSET;
     const tight = randBool(rng, 0.8);
     let offset;
     if (wideUmpiresCall) {
