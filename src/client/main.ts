@@ -1445,12 +1445,13 @@ function renderHud(caption = ''): void {
           .join('')}
       </div>`
     : '';
+  const camLabels: Record<CameraView, string> = { fpv: 'Umpire', broadcast: 'Broadcast', keeper: 'Keeper' };
   const camButtons = canChangeCam
-    ? `<div style="display:flex;gap:6px;margin-top:4px;pointer-events:auto;flex-wrap:wrap;">
+    ? `<div class="hud-cam-row">
         ${(['fpv', 'broadcast', 'keeper'] as CameraView[])
           .map(
             (v) =>
-              `<button data-cam="${v}" style="padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.25);background:${scene.getCameraView() === v ? '#2563eb' : 'rgba(15,23,42,0.75)'};color:#fff;font-size:11px;cursor:pointer;">${v.replace('_', ' ')}</button>`
+              `<button data-cam="${v}" class="hud-cam-btn ${scene.getCameraView() === v ? 'active' : ''}">${camLabels[v]}</button>`
           )
           .join('')}
       </div>`

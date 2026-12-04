@@ -57,10 +57,40 @@ body,
   align-items: flex-start;
 }
 
+.hud-cam-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+  pointer-events: auto;
+  flex-wrap: nowrap;
+}
+
+.hud-cam-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.75);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hud-cam-btn.active {
+  background: #2563eb;
+}
+
 @media (max-width: 640px) {
   .hud-stats {
     max-width: calc(100vw - 186px - var(--safe-left) - var(--safe-right));
     min-width: 0;
+  }
+  .hud-cam-row {
+    gap: 4px;
+  }
+  .hud-cam-btn {
+    padding: 3px 6px;
+    font-size: 10.5px;
   }
   .hud-mp-board {
     position: fixed;
