@@ -2279,34 +2279,55 @@ var MultiplayerServer = class {
     const overMs = OVER_DEADLINE_MS + wideCount * 1e4;
     room.overDeadlineAt = Date.now() + overMs;
     room.overTimer = setTimeout(() => this.finishOver(room), overMs);
+    this.clearBotTimers(room);
+    room.botTimers = [];
     for (const p of room.players) {
       p.drsState = createInitialDrsState();
       p.overCursor = 0;
       p.overDone = false;
       if (p.isBot) {
-        const acc = p.botAccuracy ?? 0.75;
         const rTime = p.botReactionSec ?? 2.8;
-        for (const d of room.overDeliveries) {
-          const pickCorrect = Math.random() < acc;
-          let botDec;
-          if (d.verdict.truth === "UMPIRES_CALL") {
-            botDec = d.verdict.missesBody ? Math.random() < 0.5 ? "WIDE" : "FAIR" : Math.random() < 0.5 ? "OUT" : "NOT_OUT";
-          } else if (pickCorrect) {
-            botDec = d.verdict.truth;
-          } else if (d.verdict.truth === "WIDE") {
-            botDec = "FAIR";
-          } else if (d.verdict.truth === "FAIR") {
-            botDec = "WIDE";
-          } else {
-            botDec = d.verdict.truth === "OUT" ? "NOT_OUT" : "OUT";
-          }
-          this.applyPlayerDecision(room, p, d, botDec, rTime);
-        }
-        p.overDone = true;
+        const perBallMs = 6800 + Math.random() * 2e3;
+        const initialOffsetMs = 4500 + rTime * 600 + Math.random() * 1200;
+        room.overDeliveries.forEach((d, idx) => {
+          const delayMs = Math.round(initialOffsetMs + idx * perBallMs);
+          const timer = setTimeout(() => {
+            if (room.state !== "playing" || p.overCursor > idx) return;
+            p.overCursor = idx + 1;
+            const botDec = this.pickBotDecision(p, d);
+            this.applyPlayerDecision(room, p, d, botDec, rTime);
+            if (idx === room.overDeliveries.length - 1) {
+              p.overDone = true;
+            }
+            this.broadcast(room, {
+              type: "leaderboard",
+              ballIndex: room.ballIndex,
+              players: this.toSummary(room.players)
+            });
+          }, delayMs);
+          room.botTimers.push(timer);
+        });
       } else if (!p.disconnected && room.overDeliveries.length > 0) {
         this.sendBallToPlayer(room, p, room.overDeliveries[0]);
       }
     }
+  }
+  clearBotTimers(room) {
+    if (room.botTimers) {
+      for (const t of room.botTimers) clearTimeout(t);
+      room.botTimers = [];
+    }
+  }
+  pickBotDecision(p, d) {
+    const acc = p.botAccuracy ?? 0.75;
+    const pickCorrect = Math.random() < acc;
+    if (d.verdict.truth === "UMPIRES_CALL") {
+      return d.verdict.missesBody ? Math.random() < 0.5 ? "WIDE" : "FAIR" : Math.random() < 0.5 ? "OUT" : "NOT_OUT";
+    }
+    if (pickCorrect) return d.verdict.truth;
+    if (d.verdict.truth === "WIDE") return "FAIR";
+    if (d.verdict.truth === "FAIR") return "WIDE";
+    return d.verdict.truth === "OUT" ? "NOT_OUT" : "OUT";
   }
   sendBallToPlayer(room, player, d) {
     if (!player.ws || !room.overPlan) return;
@@ -2338,6 +2359,7 @@ var MultiplayerServer = class {
     if (!player.isBot && drs.reviewed && room.state === "playing" && room.overDeadlineAt > 0) {
       room.overDeadlineAt += DRS_EXTRA_TIME_MS;
       clearTimeout(room.overTimer);
+      this.clearBotTimers(room);
       const remainingMs = Math.max(0, room.overDeadlineAt - Date.now());
       room.overTimer = setTimeout(() => this.finishOver(room), remainingMs);
       this.broadcast(room, {
@@ -2371,9 +2393,18 @@ var MultiplayerServer = class {
   }
   finishOver(room) {
     clearTimeout(room.overTimer);
+    this.clearBotTimers(room);
     if (room.state !== "playing") return;
     for (const p of room.players) {
-      if (!p.isBot && !p.disconnected) {
+      if (p.isBot) {
+        const rTime = p.botReactionSec ?? 2.8;
+        for (let i = p.overCursor; i < room.overDeliveries.length; i++) {
+          const d = room.overDeliveries[i];
+          this.applyPlayerDecision(room, p, d, this.pickBotDecision(p, d), rTime);
+        }
+        p.overCursor = room.overDeliveries.length;
+        p.overDone = true;
+      } else if (!p.disconnected) {
         for (const d of room.overDeliveries) {
           if (p.answeredBallIndex < d.ballIndex) {
             this.applyPlayerDecision(room, p, d, null, DECISION_TIME_LIMIT);
@@ -2433,6 +2464,7 @@ var MultiplayerServer = class {
     if (!anyHumanLeft) {
       this.clearLobbyTimers(room);
       clearTimeout(room.overTimer);
+      this.clearBotTimers(room);
       this.rooms.delete(room.code);
       return;
     }
