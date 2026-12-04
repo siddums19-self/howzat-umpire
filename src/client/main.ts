@@ -1,9 +1,10 @@
 import { CAREER_ASSIGNMENTS, CareerAssignment, CareerTier, createInitialCareerSave } from '@shared/career';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
+import { DailyChallengeSpec } from '@shared/dailyChallenge';
 import { createInitialDrsState, DrsOutcome, DrsState, resolveDRS } from '@shared/drs';
 import { bowlerTypeLabel } from '@shared/bowling';
 import { computeDeliveryStats, DeliveryStats, formatMovement } from '@shared/deliveryStats';
-import { generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
+import { BOWLER_POOL, generateDelivery, OverPlan, planOver, targetForBall } from '@shared/generator';
 import { hashSeed } from '@shared/prng';
 import { scoreDecision, scoreStreakBall } from '@shared/scoring';
 import { CallMode, CameraView, DeliveryParams, LbwTruth, LbwVerdict, MatchSettings, PitchType, SimulationResult, TrajectorySample, UmpireDecision } from '@shared/types';
@@ -11,7 +12,7 @@ import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
-import { ApiClient } from './net/ApiClient';
+import { ApiClient, getClientId } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
 import { AppSettings, MenuOverlay, MpLobbyInfo } from './ui/MenuOverlay';
 
@@ -37,6 +38,10 @@ let matchSettings: MatchSettings = {
 };
 
 let activeCareerAssignment: CareerAssignment | null = null;
+let activeDailyChallenge: DailyChallengeSpec | null = null;
+let dailyPlayerName = 'Umpire';
+let dailyCompleted = false;
+let dailySubmitted = false;
 let totalPoints = 0;
 let pendingReplayPoints = 0;
 let pendingReplayCorrect: boolean | null = null;
@@ -44,6 +49,7 @@ let ballsJudged = 0;
 let legalBallsJudged = 0;
 let repeatBallForWide = false;
 let correctCount = 0;
+let fastCorrectCount = 0;
 let currentStreak = 0;
 let streakLives = 0;
 let streakLifeBurned = false;
@@ -203,7 +209,36 @@ const menu = new MenuOverlay(
       audio.unlock();
       mpActive = false;
       activeCareerAssignment = null;
+      activeDailyChallenge = null;
       startMatch(settings);
+    },
+    onStartDailyChallenge: (challenge, playerName) => {
+      audio.unlock();
+      mpActive = false;
+      activeCareerAssignment = null;
+      activeDailyChallenge = challenge;
+      dailyPlayerName = playerName;
+      dailyCompleted = false;
+      dailySubmitted = false;
+      const overs = Math.max(1, Math.ceil(challenge.maxBalls / 6)) as 1 | 3 | 5;
+      startMatch(
+        {
+          conditions: challenge.conditions,
+          pitch: challenge.pitch,
+          format: challenge.format,
+          overs,
+          difficulty: 'realistic',
+          camera: challenge.cameraLock ?? 'fpv',
+          callMode: challenge.callMode,
+          streakMode: challenge.streakMode,
+          testDay: challenge.testDay,
+          ballAge: challenge.ballAge,
+        },
+        challenge.seed
+      );
+      if (challenge.streakMode && challenge.drsLivesEnabled) {
+        streak10Shown = true;
+      }
     },
     onStartCareerMatch: (assignment, resume) => {
       audio.unlock();
@@ -405,11 +440,11 @@ const menu = new MenuOverlay(
   appSettings
 );
 
-function startMatch(settings: MatchSettings): void {
+function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   void NativeBridge.setKeepAwake(true);
   matchSettings = settings;
-  matchSeed = Math.floor(Date.now() % 1000000);
-  if (import.meta.env.DEV) {
+  matchSeed = forcedSeed ?? Math.floor(Date.now() % 1000000);
+  if (forcedSeed === undefined && import.meta.env.DEV) {
     const forced = new URLSearchParams(location.search).get('seed');
     if (forced) matchSeed = Number(forced);
   }
@@ -420,6 +455,7 @@ function startMatch(settings: MatchSettings): void {
   legalBallsJudged = 0;
   repeatBallForWide = false;
   correctCount = 0;
+  fastCorrectCount = 0;
   currentStreak = 0;
   streakLives = 0;
   streakLifeBurned = false;
@@ -447,6 +483,8 @@ function startMatch(settings: MatchSettings): void {
 
 /** Stop everything about the current match and show the home screen. */
 function leaveMatch(): void {
+  activeDailyChallenge = null;
+  dailyCompleted = false;
   showScoringPopup = false;
   showLifeEarnedAnim = false;
   showLifeBurnedAnim = false;
@@ -510,6 +548,7 @@ function goHome(): void {
 }
 
 function activeDecisionLimit(): number {
+  if (activeDailyChallenge?.decisionLimitSec) return activeDailyChallenge.decisionLimitSec;
   return matchSettings.streakMode && streakLifeBurned ? 2.0 : DECISION_TIME_LIMIT;
 }
 
@@ -593,10 +632,23 @@ function bowlNextBall(): void {
         ? `Bowler switches to ${bowlingSide} the wicket!`
         : '';
 
+  let activeBowler = overPlan.bowler;
+  if (activeDailyChallenge && (activeDailyChallenge.bowlerFilter !== 'all' || activeDailyChallenge.bowlerArmFilter)) {
+    const pool = BOWLER_POOL.filter((b) => {
+      if (activeDailyChallenge!.bowlerFilter === 'spin' && !b.isSpinner) return false;
+      if (activeDailyChallenge!.bowlerFilter === 'seam' && b.isSpinner) return false;
+      if (activeDailyChallenge!.bowlerArmFilter && b.arm !== activeDailyChallenge!.bowlerArmFilter) return false;
+      return true;
+    });
+    if (pool.length > 0) {
+      activeBowler = pool[(currentOver + ballInOver) % pool.length];
+    }
+  }
+
   const seed = hashSeed(matchSeed, currentOver, ballInOver, ballsJudged);
   const generated = generateDelivery({
     seed,
-    bowler: overPlan.bowler,
+    bowler: activeBowler,
     bowlingSide,
     batsmanHand: overPlan.batsmanHand,
     conditions: matchSettings.conditions,
@@ -606,6 +658,8 @@ function bowlNextBall(): void {
     forcedTarget: targetForBall(overPlan, ballInOver, matchSettings.difficulty),
     callMode: matchSettings.callMode ?? 'lbw_only',
     tighterCalls: Boolean(matchSettings.streakMode && currentStreak >= 10),
+    testDay: matchSettings.testDay,
+    ballAge: matchSettings.ballAge,
   });
   currentParams = generated.params;
   currentStats = computeDeliveryStats(generated.params, generated.simulation);
@@ -718,15 +772,21 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   let streak10Unlocked = false;
   if (res.correct) {
     correctCount++;
+    if (elapsed <= FAST_DECISION_THRESHOLD) {
+      fastCorrectCount++;
+    }
     if (matchSettings.streakMode) {
       currentStreak++;
       multiplierStreak++;
       earnedPoints = scoreStreakBall(res.points, multiplierStreak);
-      if (currentStreak >= 10 && streakLives < 1 && drs.reviewed && drs.banner === 'Decision stands') {
+      const canEarnLife = activeDailyChallenge
+        ? Boolean(activeDailyChallenge.drsLivesEnabled)
+        : currentStreak >= 10;
+      if (canEarnLife && streakLives < 1 && drs.reviewed && drs.banner === 'Decision stands') {
         streakLives++;
         lifeEarnedThisBall = true;
       }
-      if (!streak10Shown && currentStreak >= 10) {
+      if (!activeDailyChallenge && !streak10Shown && currentStreak >= 10) {
         streak10Shown = true;
         streak10Unlocked = true;
       }
@@ -752,8 +812,54 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   pendingReplayCorrect = res.correct;
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
-  const totalBalls = matchSettings.overs * 6;
-  const matchCompleted = matchSettings.streakMode ? (!res.correct && !lifeBurnedThisBall) : legalBallsJudged >= totalBalls;
+  const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
+  let matchCompleted = matchSettings.streakMode ? (!res.correct && !lifeBurnedThisBall) : legalBallsJudged >= totalBalls;
+  if (activeDailyChallenge) {
+    const wrongCount = ballsJudged - correctCount;
+    const tooManyWrong =
+      activeDailyChallenge.maxWrong !== undefined && wrongCount > activeDailyChallenge.maxWrong;
+    const drsFailed = Boolean(activeDailyChallenge.failOnOverturnedDrs && drs.overturned);
+    const goalMet =
+      !tooManyWrong &&
+      !drsFailed &&
+      (activeDailyChallenge.goalType === 'points'
+        ? totalPoints >= activeDailyChallenge.goalValue
+        : activeDailyChallenge.goalType === 'streak'
+          ? currentStreak >= activeDailyChallenge.goalValue
+          : activeDailyChallenge.goalType === 'fastCalls'
+            ? fastCorrectCount >= activeDailyChallenge.goalValue
+            : correctCount >= activeDailyChallenge.goalValue);
+    if (tooManyWrong || drsFailed) {
+      dailyCompleted = false;
+      matchCompleted = true;
+    } else if (goalMet) {
+      dailyCompleted = true;
+      matchCompleted = true;
+      if (!dailySubmitted) {
+        dailySubmitted = true;
+        localStorage.setItem(`howzat_daily_done_${activeDailyChallenge.dateKey}`, '1');
+        localStorage.setItem(
+          `howzat_daily_done_info_${activeDailyChallenge.dateKey}`,
+          JSON.stringify({
+            name: dailyPlayerName,
+            points: totalPoints,
+            streak: currentStreak,
+            ballsJudged,
+            completedAt: new Date().toISOString(),
+          })
+        );
+        void ApiClient.submitDailyCompletion({
+          dateKey: activeDailyChallenge.dateKey,
+          clientId: getClientId(),
+          name: dailyPlayerName,
+          points: totalPoints,
+          streak: currentStreak,
+          ballsJudged,
+          isGuest: !menu.getUser(),
+        });
+      }
+    }
+  }
   if (mpActive && mpClient) {
     mpClient.sendDecision(mpBallIndex, decision, elapsed);
   } else {
@@ -931,6 +1037,51 @@ function overBallText(): string {
 }
 
 function scoringPopupHtml(): string {
+  if (activeDailyChallenge) {
+    const baseBowlerRule =
+      activeDailyChallenge.bowlerFilter === 'spin'
+        ? 'Spinners only'
+        : activeDailyChallenge.bowlerFilter === 'seam'
+          ? 'Seamers only'
+          : 'All bowlers';
+    const bowlerRule = activeDailyChallenge.bowlerArmFilter
+      ? `${activeDailyChallenge.bowlerArmFilter === 'left' ? 'Left-arm' : 'Right-arm'} · ${baseBowlerRule}`
+      : baseBowlerRule;
+    const limitSec = activeDailyChallenge.decisionLimitSec ?? DECISION_TIME_LIMIT;
+    const dayInfo = activeDailyChallenge.testDay ? ` · Day ${activeDailyChallenge.testDay}` : '';
+    const ballInfo = activeDailyChallenge.ballAge ? ` · ${activeDailyChallenge.ballAge.toUpperCase()} ball` : '';
+    const viewRule = activeDailyChallenge.cameraLock
+      ? `<li><strong>Camera View:</strong> Locked to <strong>${activeDailyChallenge.cameraLock.toUpperCase()}</strong> view.</li>`
+      : '';
+    const wrongRule =
+      activeDailyChallenge.maxWrong !== undefined
+        ? `<li><strong>Mistake Limit:</strong> Max <strong>${activeDailyChallenge.maxWrong}</strong> wrong call${activeDailyChallenge.maxWrong === 1 ? '' : 's'} allowed.</li>`
+        : '';
+    const drsFailRule = activeDailyChallenge.failOnOverturnedDrs
+      ? '<li><strong>DRS Rule:</strong> Any overturned DRS ends the challenge immediately.</li>'
+      : '';
+    const lifeRule = activeDailyChallenge.streakMode
+      ? activeDailyChallenge.drsLivesEnabled
+        ? '<li><strong>DRS Lives:</strong> Unlocked from Ball 1 — successful DRS (excluding <em>Umpire\'s call</em>) awards <strong>+1 life</strong> (max 1). Overturned DRS ends the challenge.</li>'
+        : '<li><strong>Sudden Death:</strong> No DRS lives — one wrong call or overturned DRS ends the challenge.</li>'
+      : '';
+    return `
+      <div class="result-card" style="max-width:340px;text-align:left;pointer-events:auto;">
+        <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">📅 Daily: ${activeDailyChallenge.title}</div>
+        <ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;">
+          <li><strong>Today's Goal:</strong> ${activeDailyChallenge.description}</li>
+          <li><strong>Conditions:</strong> ${activeDailyChallenge.pitch.toUpperCase()} pitch · ${activeDailyChallenge.conditions.toUpperCase()} · ${bowlerRule}${dayInfo}${ballInfo}</li>
+          <li><strong>${activeDailyChallenge.goalType === 'streak' ? 'Timer' : 'Limit'}:</strong> ${activeDailyChallenge.goalType === 'streak' ? '' : `${activeDailyChallenge.maxBalls} balls · `}<strong>${limitSec.toFixed(1)}s</strong> per decision</li>
+          ${viewRule}
+          ${wrongRule}
+          ${drsFailRule}
+          ${lifeRule}
+          <li><strong>Scoring:</strong> Fast (&le; ${FAST_DECISION_THRESHOLD.toFixed(1)}s) +5 pts · Standard +3 pts · DRS stands +2 / overturned -2</li>
+        </ul>
+        <button id="btn-close-scoring" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">Got it</button>
+      </div>
+    `;
+  }
   const modeLabel = mpActive
     ? 'Multiplayer'
     : matchSettings.streakMode
@@ -938,7 +1089,7 @@ function scoringPopupHtml(): string {
       : 'Quick Play';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful tight DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
        <li><strong>Overturned DRS:</strong> Ends your streak immediately.</li>`
     : '';
   const mpLine = mpActive
@@ -969,7 +1120,7 @@ function renderHud(caption = ''): void {
   const shownStreak = hidePending && pendingReplayCorrect === true ? Math.max(0, currentStreak - 1) : currentStreak;
   scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? activeDecisionLimit() : null, lastSpeedKmh);
   const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
-  const totalBalls = matchSettings.overs * 6;
+  const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
   const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
   const isPortrait = window.innerHeight > window.innerWidth;
   const bowlerText = currentParams
@@ -1059,7 +1210,7 @@ function renderHud(caption = ''): void {
           <div style="font-size:19px;font-weight:900;margin-bottom:6px;text-align:center;color:#b45309;">🔥 Streak 10 Reached!</div>
           <p style="font-size:13px;margin:0 0 8px 0;opacity:0.9;">From the next ball, <strong>DRS Lives</strong> are active:</p>
           <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
-            <li>Each successful tight DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time).</li>
+            <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time).</li>
             <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
             <li><strong>Overturned DRS</strong> ends your streak immediately without using lives.</li>
           </ul>
@@ -1093,7 +1244,28 @@ function renderHud(caption = ''): void {
           ? `<div style="color:#15803d;font-weight:800;margin-top:6px;">Assignment Passed! (Required ${req}%)</div>`
           : `<div style="color:#b91c1c;font-weight:800;margin-top:6px;">Assignment Failed (Required ${req}%)</div>`
         : '';
-      if (matchSettings.streakMode) {
+      if (activeDailyChallenge) {
+        const curVal =
+          activeDailyChallenge.goalType === 'points'
+            ? totalPoints
+            : activeDailyChallenge.goalType === 'streak'
+              ? currentStreak
+              : activeDailyChallenge.goalType === 'fastCalls'
+                ? fastCorrectCount
+                : correctCount;
+        const failReason = !dailyCompleted && currentVerdict && activeDailyChallenge.streakMode
+          ? `<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-top:5px;">Last ball: ${currentVerdict.reason}</div>${movementHtml()}`
+          : '';
+        centerHtml = `
+          <div class="result-card" style="min-width:280px;">
+            <div style="font-size:22px;font-weight:900;margin-bottom:6px;color:${dailyCompleted ? '#15803d' : '#b91c1c'};">${dailyCompleted ? '🎉 Challenge Completed!' : '❌ Challenge Failed'}</div>
+            <div style="font-size:13px;opacity:0.85;margin-bottom:6px;">${activeDailyChallenge.description}</div>
+            <div>Progress: <strong>${curVal}/${activeDailyChallenge.goalValue}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
+            <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
+            ${failReason}
+          </div>
+        `;
+      } else if (matchSettings.streakMode) {
         const defaultName =
           menu.getUser()?.email.split('@')[0] ||
           localStorage.getItem('howzat_player_name') ||
@@ -1204,9 +1376,13 @@ function renderHud(caption = ''): void {
       bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
     }
   } else if (uiState === 'match_over') {
-    const canPlayAgain = !mpActive && !activeCareerAssignment;
+    const canPlayAgain =
+      !mpActive &&
+      !activeCareerAssignment &&
+      (!activeDailyChallenge || !dailyCompleted);
+    const playAgainLabel = activeDailyChallenge ? 'Try Again' : 'Play Again';
     const playAgainBtn = canPlayAgain
-      ? `<button id="btn-play-again" class="btn btn-primary">Play Again</button>`
+      ? `<button id="btn-play-again" class="btn btn-primary">${playAgainLabel}</button>`
       : '';
     bottomHtml =
       mpActive && mpIsPrivate && mpIsHost
@@ -1242,7 +1418,7 @@ function renderHud(caption = ''): void {
       ? `<div class="rotate-hint">Rotate for the best view <button id="btn-dismiss-hint" style="pointer-events:auto;background:none;border:none;color:#0369a1;font-weight:700;cursor:pointer;">✕</button></div>`
       : '';
 
-  const canChangeCam = !mpActive && (uiState === 'ready' || uiState === 'result');
+  const canChangeCam = !mpActive && !activeDailyChallenge?.cameraLock && (uiState === 'ready' || uiState === 'result');
   const rankedPlayers = mpPlayers.map((p, idx) => ({ p, rank: idx + 1 }));
   let visibleBoardPlayers = rankedPlayers;
   if (!mpBoardExpanded && rankedPlayers.length > 3) {
@@ -1282,7 +1458,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak} &nbsp;|&nbsp; <strong>❤️:</strong> ${streakLives}${streakLifeBurned ? ' &nbsp;|&nbsp; <strong>⚡2.0s</strong>' : ''}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
+        <div><strong>Pts:</strong> ${shownPoints} &nbsp;|&nbsp; ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<strong>Streak:</strong> ${shownStreak}/${activeDailyChallenge.goalValue}${activeDailyChallenge.drsLivesEnabled ? ` &nbsp;|&nbsp; <strong>❤️:</strong> ${streakLives}` : ''}${streakLifeBurned ? ' &nbsp;|&nbsp; <strong>⚡2.0s</strong>' : ''}` : `<strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong> ${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? fastCorrectCount : shownCorrect}/${activeDailyChallenge.goalValue} &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}${activeDailyChallenge.maxWrong !== undefined ? ` &nbsp;|&nbsp; <strong>Wrong:</strong> ${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}` : ''}`) : matchSettings.streakMode ? `<strong>Streak:</strong> ${shownStreak} &nbsp;|&nbsp; <strong>❤️:</strong> ${streakLives}${streakLifeBurned ? ' &nbsp;|&nbsp; <strong>⚡2.0s</strong>' : ''}` : `<strong>Over:</strong> ${currentOver}/${matchSettings.overs} &nbsp;|&nbsp; <strong>Acc:</strong> ${accuracy}% &nbsp;|&nbsp; <strong>Left:</strong> ${ballsRemaining}`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` &nbsp;|&nbsp; <strong>Time:</strong> <span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span>` : ''}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} &nbsp;|&nbsp; DRS: ${Math.min(drsState.battingReviews, drsState.fieldingReviews)}/1</div>
         ${camButtons}
       </div>
@@ -1345,6 +1521,15 @@ function renderHud(caption = ''): void {
   document.getElementById('btn-play-again')?.addEventListener('click', () => {
     audio.unlock();
     audio.playUiClick();
+    if (activeDailyChallenge) {
+      dailyCompleted = false;
+      dailySubmitted = false;
+      startMatch(matchSettings, activeDailyChallenge.seed);
+      if (activeDailyChallenge.streakMode && activeDailyChallenge.drsLivesEnabled) {
+        streak10Shown = true;
+      }
+      return;
+    }
     startMatch(matchSettings);
   });
   document.getElementById('btn-back-menu')?.addEventListener('click', leaveMatch);

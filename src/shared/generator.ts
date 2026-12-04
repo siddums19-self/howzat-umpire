@@ -13,6 +13,7 @@ import { evaluateLBW } from './lbw';
 import { simulateDelivery } from './physics';
 import { hashSeed, mulberry32, pick, randBool, randInt, randRange } from './prng';
 import {
+  BallAge,
   BatsmanHand,
   BowlerProfile,
   BowlingSide,
@@ -81,39 +82,76 @@ export function targetForBall(plan: OverPlan, ballInOver: number, difficulty: Di
   return (sym === 'A') === plan.aIsOut ? 'OUT' : 'NOT_OUT';
 }
 
-function getPitchPhysics(pitch: PitchType, isSpinner: boolean, rng: () => number) {
+function getPitchPhysics(
+  pitch: PitchType,
+  isSpinner: boolean,
+  rng: () => number,
+  testDay?: 1 | 2 | 3 | 4 | 5
+) {
+  let base;
   switch (pitch) {
     case 'green':
-      return {
+      base = {
         restitution: randRange(rng, 0.5, 0.57),
         paceRetention: randRange(rng, 0.88, 0.93),
         seamMax: isSpinner ? 0.2 : 1.55,
         spinMult: 0.55,
       };
+      break;
     case 'dusty':
-      return {
+      base = {
         // low and occasionally uneven
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
         spinMult: 1.85,
       };
+      break;
     case 'bouncy':
-      return {
+      base = {
         restitution: randRange(rng, 0.64, 0.72),
         paceRetention: randRange(rng, 0.90, 0.95),
         seamMax: isSpinner ? 0.12 : 0.7,
         spinMult: 0.75,
       };
+      break;
     case 'flat':
     default:
-      return {
+      base = {
         restitution: randRange(rng, 0.5, 0.55),
         paceRetention: randRange(rng, 0.86, 0.91),
         seamMax: isSpinner ? 0.1 : 0.35,
         spinMult: 0.7,
       };
+      break;
   }
+
+  // Test match pitch wear by day (1 = fresh/live, 3-5 = progressive spin & lower bounce)
+  if (testDay === 1) {
+    base.seamMax *= 1.25;
+    base.spinMult *= 0.65;
+    base.restitution += 0.02;
+  } else if (testDay === 2) {
+    base.spinMult *= 0.85;
+  } else if (testDay === 3) {
+    base.spinMult *= 1.25;
+    base.seamMax *= 0.9;
+  } else if (testDay === 4) {
+    base.spinMult *= 1.48;
+    base.seamMax *= 0.8;
+    base.restitution -= 0.02;
+  } else if (testDay === 5) {
+    base.spinMult *= 1.65;
+    base.seamMax *= 0.68;
+    base.restitution -= 0.03;
+    if (pitch === 'dusty' || pitch === 'flat') {
+      base.paceRetention -= 0.02;
+    }
+  }
+
+  base.restitution = Math.max(0.34, Math.min(0.76, base.restitution));
+  base.paceRetention = Math.max(0.72, Math.min(0.96, base.paceRetention));
+  return base;
 }
 
 function getSwingAccel(
@@ -122,7 +160,9 @@ function getSwingAccel(
   pitch: PitchType,
   isSpinner: boolean,
   rng: () => number,
-  difficulty: Difficulty = 'easy'
+  difficulty: Difficulty = 'easy',
+  ballAge?: BallAge,
+  testDay?: 1 | 2 | 3 | 4 | 5
 ): { swingAccel: number; lateSwingFactor: number } {
   if (isSpinner) return { swingAccel: 0, lateSwingFactor: 0 };
 
@@ -133,7 +173,12 @@ function getSwingAccel(
   if (difficulty === 'realistic') baseMax *= conditions === 'overcast' ? 1.75 : conditions === 'night' ? 1.6 : 1.45;
 
   const formatMult = format === 'test' ? 1.15 : 0.85;
-  const lateSwingFactor =
+  const effectiveAge: BallAge = ballAge ?? (testDay === 1 ? 'new' : 'semi');
+  const ageSwingMult = effectiveAge === 'new' ? 1.35 : effectiveAge === 'old' ? 0.32 : 0.9;
+  const ageLateBonus = effectiveAge === 'new' ? 0.12 : effectiveAge === 'old' ? -0.1 : 0;
+  const daySwingMult = testDay === 5 && pitch === 'flat' ? 0.65 : 1.0;
+
+  const rawLate =
     format === 'test'
       ? pitch === 'dusty' || pitch === 'flat'
         ? randBool(rng, 0.25)
@@ -141,10 +186,12 @@ function getSwingAccel(
           : 0.25
         : 0.25
       : 0.12;
+  const lateSwingFactor = Math.max(0.05, rawLate + ageLateBonus);
 
   const dir = randBool(rng, 0.5) ? 1 : -1;
+  const maxSwing = baseMax * formatMult * ageSwingMult * daySwingMult;
   return {
-    swingAccel: dir * randRange(rng, 0.2, baseMax * formatMult),
+    swingAccel: dir * randRange(rng, Math.min(0.15, maxSwing * 0.4), Math.max(0.2, maxSwing)),
     lateSwingFactor,
   };
 }
@@ -201,6 +248,8 @@ export function generateDelivery(options: {
   forcedTarget?: LbwTruth;
   callMode?: CallMode;
   tighterCalls?: boolean;
+  testDay?: 1 | 2 | 3 | 4 | 5;
+  ballAge?: BallAge;
 }): GeneratedDelivery {
   const {
     seed,
@@ -214,6 +263,8 @@ export function generateDelivery(options: {
     forcedTarget,
     callMode = 'lbw_only',
     tighterCalls = false,
+    testDay,
+    ballAge,
   } = options;
 
   const rng = mulberry32(seed);
@@ -263,6 +314,8 @@ export function generateDelivery(options: {
     isWide,
     wideUmpiresCall,
     tighterCalls,
+    testDay,
+    ballAge,
   });
 }
 
@@ -282,6 +335,8 @@ function solveForTarget(ctx: {
   isWide: boolean;
   wideUmpiresCall: boolean;
   tighterCalls?: boolean;
+  testDay?: 1 | 2 | 3 | 4 | 5;
+  ballAge?: BallAge;
 }): GeneratedDelivery {
   const {
     seed,
@@ -299,6 +354,8 @@ function solveForTarget(ctx: {
     isWide,
     wideUmpiresCall,
     tighterCalls = false,
+    testDay,
+    ballAge,
   } = ctx;
 
   const rng = mulberry32(hashSeed(seed, attempt + 1));
@@ -360,7 +417,7 @@ function solveForTarget(ctx: {
 
   // retries progressively tame the movement so the target verdict stays reachable
   const damp = attempt >= 6 ? 0.35 : attempt >= 2 ? 0.65 : 1.0;
-  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng);
+  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng, testDay);
   pitchPhys.restitution += variation.bounceDelta;
   pitchPhys.paceRetention = Math.min(0.97, pitchPhys.paceRetention + variation.paceRetentionDelta);
   const swingRaw = getSwingAccel(
@@ -369,7 +426,9 @@ function solveForTarget(ctx: {
     pitch,
     bowler.isSpinner,
     rng,
-    difficulty
+    difficulty,
+    ballAge,
+    testDay
   );
   let swingAccel = swingRaw.swingAccel * variation.swingMult * damp;
   if (variation.swingDir) swingAccel = Math.abs(swingAccel) * variation.swingDir * intoSign;
@@ -384,13 +443,16 @@ function solveForTarget(ctx: {
   if (realistic) {
     spinDeviation *= 1.3;
   }
-  spinDeviation *= variation.turnMult;
+  if (testDay && testDay >= 4) {
+    driftAccel *= testDay === 5 ? 1.25 : 1.12;
+  }
+  spinDeviation = Math.max(-3.8, Math.min(3.8, spinDeviation * variation.turnMult * damp));
   driftAccel *= variation.driftMult;
-  spinDeviation *= damp;
   driftAccel *= damp;
+  const ageSeamMult = ballAge === 'new' ? 1.15 : ballAge === 'old' ? 0.72 : 1.0;
   let seamDeviation = bowler.isSpinner
     ? 0
-    : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1)) * damp;
+    : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1) * ageSeamMult) * damp;
   seamDeviation *= variation.seamMult;
   if (variation.seamDir && !bowler.isSpinner) seamDeviation = Math.abs(seamDeviation) * variation.seamDir * intoSign;
 

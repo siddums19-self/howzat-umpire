@@ -4,6 +4,7 @@ export type MatchFormat = 'test' | 'limited';
 export type Difficulty = 'easy' | 'realistic';
 export type CameraView = 'fpv' | 'broadcast' | 'keeper';
 export type CallMode = 'lbw_only' | 'lbw_wides';
+export type BallAge = 'new' | 'semi' | 'old';
 
 export type BowlerArm = 'right' | 'left';
 /** fast | fast-medium | seam (medium-fast) | finger spin | wrist spin */
@@ -147,4 +148,6 @@ export interface MatchSettings {
   camera: CameraView;
   callMode?: CallMode;
   streakMode?: boolean;
+  testDay?: 1 | 2 | 3 | 4 | 5;
+  ballAge?: BallAge;
 }

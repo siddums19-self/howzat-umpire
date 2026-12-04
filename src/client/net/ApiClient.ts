@@ -152,4 +152,36 @@ export const ApiClient = {
       pitch: string;
       entries: { id: string; name: string; streak: number; points: number; callMode: string; pitch: string; isGuest: boolean; createdAt: string }[];
     }>(`/api/stats/leaderboard?period=${period}&pitch=${encodeURIComponent(pitch)}`),
+  getDailyLeaderboard: (dateKey: string, clientId: string) =>
+    req<{
+      dateKey: string;
+      completedByClient: boolean;
+      myEntry: { id: string; dateKey: string; name: string; points: number; streak: number; ballsJudged: number; isGuest: boolean; completedAt: string } | null;
+      entries: { id: string; dateKey: string; name: string; points: number; streak: number; ballsJudged: number; isGuest: boolean; completedAt: string }[];
+    }>(`/api/stats/daily?dateKey=${encodeURIComponent(dateKey)}&clientId=${encodeURIComponent(clientId)}`),
+  submitDailyCompletion: (payload: {
+    dateKey: string;
+    clientId: string;
+    name: string;
+    points: number;
+    streak: number;
+    ballsJudged: number;
+    isGuest: boolean;
+  }) =>
+    req<{ ok: boolean; saved: boolean }>('/api/stats/daily', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export function getClientId(): string {
+  const key = 'howzat_client_id';
+  let id = localStorage.getItem(key);
+  if (!id) {
+    id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(key, id);
+  }
+  return id;
+}

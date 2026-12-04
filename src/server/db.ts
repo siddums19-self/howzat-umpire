@@ -57,6 +57,18 @@ export interface StreakEntry {
   createdAt: string;
 }
 
+export interface DailyEntry {
+  id: string;
+  dateKey: string;
+  clientId: string;
+  name: string;
+  points: number;
+  streak: number;
+  ballsJudged: number;
+  isGuest: boolean;
+  completedAt: string;
+}
+
 export interface DbAdapter {
   getUserByEmail(email: string): Promise<UserRecord | null>;
   getUserById(id: string): Promise<UserRecord | null>;
@@ -68,6 +80,8 @@ export interface DbAdapter {
   saveMatchRecord(matchId: string, data: Record<string, unknown>): Promise<void>;
   saveStreakEntry(entry: StreakEntry): Promise<void>;
   getTopStreaks(sinceIso: string, limit: number, pitch?: string): Promise<StreakEntry[]>;
+  saveDailyEntry(entry: DailyEntry): Promise<boolean>;
+  getDailyEntries(dateKey: string, limit: number): Promise<DailyEntry[]>;
 }
 
 class InMemoryDb implements DbAdapter {
@@ -76,6 +90,7 @@ class InMemoryDb implements DbAdapter {
   private stats = new Map<string, UserStatsRecord>();
   private matches = new Map<string, Record<string, unknown>>();
   private streaks: StreakEntry[] = [];
+  private dailies: DailyEntry[] = [];
 
   async getUserByEmail(email: string): Promise<UserRecord | null> {
     const lower = email.toLowerCase();
@@ -121,6 +136,20 @@ class InMemoryDb implements DbAdapter {
     return this.streaks
       .filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === 'all' || e.pitch === pitch))
       .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
+      .slice(0, limit);
+  }
+
+  async saveDailyEntry(entry: DailyEntry): Promise<boolean> {
+    const exists = this.dailies.some((e) => e.dateKey === entry.dateKey && e.clientId === entry.clientId);
+    if (exists) return false;
+    this.dailies.push(entry);
+    return true;
+  }
+
+  async getDailyEntries(dateKey: string, limit: number): Promise<DailyEntry[]> {
+    return this.dailies
+      .filter((e) => e.dateKey === dateKey)
+      .sort((a, b) => a.completedAt.localeCompare(b.completedAt))
       .slice(0, limit);
   }
 }
@@ -189,6 +218,26 @@ class FirestoreDb implements DbAdapter {
       .map((d) => d.data() as StreakEntry)
       .filter((e) => !pitch || pitch === 'all' || e.pitch === pitch)
       .sort((a, b) => (b.streak !== a.streak ? b.streak - a.streak : b.points - a.points))
+      .slice(0, limit);
+  }
+
+  async saveDailyEntry(entry: DailyEntry): Promise<boolean> {
+    const docId = `${entry.dateKey}_${entry.clientId}`;
+    const ref = this.fs.collection('dailyCompletions').doc(docId);
+    const existing = await ref.get();
+    if (existing.exists) return false;
+    await ref.set(entry);
+    return true;
+  }
+
+  async getDailyEntries(dateKey: string, limit: number): Promise<DailyEntry[]> {
+    const snap = await this.fs
+      .collection('dailyCompletions')
+      .where('dateKey', '==', dateKey)
+      .get();
+    return snap.docs
+      .map((d) => d.data() as DailyEntry)
+      .sort((a, b) => a.completedAt.localeCompare(b.completedAt))
       .slice(0, limit);
   }
 }

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Router } from 'express';
-import { AuthedRequest, requireAuth } from '../auth';
+import { getIstDateKey } from '@shared/dailyChallenge';
+import { AuthedRequest, COOKIE_NAME, requireAuth, verifyToken } from '../auth';
 import { getDb } from '../db';
 
 export const statsRouter = Router();
@@ -132,5 +133,54 @@ statsRouter.get('/leaderboard', async (req, res) => {
   } catch (err) {
     console.error('[Stats] GET /leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load leaderboard' });
+  }
+});
+
+statsRouter.get('/daily', async (req, res) => {
+  try {
+    const dateKey = String(req.query.dateKey ?? getIstDateKey()).slice(0, 10);
+    const clientId = String(req.query.clientId ?? '').trim().slice(0, 64);
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+    const auth = token ? verifyToken(token) : null;
+    const identity = auth ? `user_${auth.userId}` : clientId;
+    const entries = await getDb().getDailyEntries(dateKey, 50);
+    const myEntry = identity ? entries.find((e) => e.clientId === identity) ?? null : null;
+    const completedByClient = Boolean(myEntry);
+    res.json({ dateKey, entries, completedByClient, myEntry });
+  } catch (err) {
+    console.error('[Stats] GET /daily error:', err);
+    res.status(500).json({ error: 'Failed to load daily leaderboard' });
+  }
+});
+
+statsRouter.post('/daily', async (req, res) => {
+  try {
+    const { dateKey, clientId, name, points, streak, ballsJudged, isGuest } = req.body ?? {};
+    const cleanDate = String(dateKey ?? getIstDateKey()).slice(0, 10);
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+    const auth = token ? verifyToken(token) : null;
+    const rawClientId = String(clientId ?? '').trim().slice(0, 64);
+    const cleanIdentity = auth ? `user_${auth.userId}` : rawClientId;
+    if (!cleanIdentity) {
+      res.status(400).json({ error: 'Missing clientId' });
+      return;
+    }
+    const cleanName = String(name ?? 'Umpire').trim().slice(0, 24) || 'Umpire';
+    const entry = {
+      id: crypto.randomUUID(),
+      dateKey: cleanDate,
+      clientId: cleanIdentity,
+      name: cleanName,
+      points: Math.max(0, Math.floor(Number(points ?? 0))),
+      streak: Math.max(0, Math.floor(Number(streak ?? 0))),
+      ballsJudged: Math.max(0, Math.floor(Number(ballsJudged ?? 0))),
+      isGuest: Boolean(isGuest && !auth),
+      completedAt: new Date().toISOString(),
+    };
+    const saved = await getDb().saveDailyEntry(entry);
+    res.json({ ok: true, saved, entry });
+  } catch (err) {
+    console.error('[Stats] POST /daily error:', err);
+    res.status(500).json({ error: 'Failed to save daily completion' });
   }
 });

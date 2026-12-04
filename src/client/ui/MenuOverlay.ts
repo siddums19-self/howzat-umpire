@@ -15,9 +15,10 @@ import {
   PitchType,
 } from '@shared/types';
 import { QualitySetting } from '../engine/QualityManager';
-import { ApiClient, AuthUser, UserStats } from '../net/ApiClient';
+import { ApiClient, AuthUser, getClientId, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
+import { DailyChallengeSpec, formatIstTime, getDailyChallenge } from '@shared/dailyChallenge';
 import { normalizeRoomCode } from '@shared/multiplayer';
 
 export interface AppSettings {
@@ -41,6 +42,7 @@ export interface MpLobbyInfo {
 
 export interface MenuCallbacks {
   onStartQuickPlay: (settings: MatchSettings) => void;
+  onStartDailyChallenge: (challenge: DailyChallengeSpec, playerName: string) => void;
   onStartCareerMatch: (assignment: CareerAssignment, resume: boolean) => void;
   onEnterMultiplayerLobby: (client: MultiplayerClient, lobby: MpLobbyInfo) => void;
   onStartMultiplayerMatch: (
@@ -53,7 +55,7 @@ export interface MenuCallbacks {
   onSettingsChange: (s: AppSettings) => void;
 }
 
-type Screen = 'auth' | 'signup' | 'home' | 'quickplay' | 'career' | 'stats' | 'settings' | 'multiplayer' | 'leaderboard';
+type Screen = 'auth' | 'signup' | 'home' | 'quickplay' | 'daily' | 'career' | 'stats' | 'settings' | 'multiplayer' | 'leaderboard';
 
 export class MenuOverlay {
   private el: HTMLDivElement;
@@ -164,6 +166,7 @@ export class MenuOverlay {
     else if (this.screen === 'signup') this.renderSignup();
     else if (this.screen === 'home') this.renderHome();
     else if (this.screen === 'quickplay') this.renderQuickPlay();
+    else if (this.screen === 'daily') void this.renderDaily();
     else if (this.screen === 'career') this.renderCareer();
     else if (this.screen === 'stats') this.renderStats();
     else if (this.screen === 'settings') this.renderSettings();
@@ -289,6 +292,9 @@ export class MenuOverlay {
             <button class="menu-btn success" id="btn-qp">Quick Play</button>
             <button class="menu-btn" id="btn-mp">Multiplayer</button>
           </div>
+          <div style="max-width:350px;margin:8px auto 0;">
+            <button class="menu-btn" id="btn-daily" style="margin-top:0;padding:9px 12px;font-size:13.5px;background:linear-gradient(135deg,#b45309,#d97706);">📅 Daily Challenge</button>
+          </div>
           <div style="text-align:center;margin-top:12px;">
             <a href="#" id="link-login" style="color:#38bdf8;font-size:13px;font-weight:700;text-decoration:underline;">Login</a>
           </div>
@@ -296,6 +302,10 @@ export class MenuOverlay {
       `;
       document.getElementById('btn-qp')?.addEventListener('click', () => {
         this.screen = 'quickplay';
+        this.render();
+      });
+      document.getElementById('btn-daily')?.addEventListener('click', () => {
+        this.screen = 'daily';
         this.render();
       });
       document.getElementById('btn-mp')?.addEventListener('click', () => {
@@ -331,6 +341,7 @@ export class MenuOverlay {
             : ''
         }
         <button class="menu-btn" id="btn-qp">Quick Play</button>
+        <button class="menu-btn" id="btn-daily" style="background:linear-gradient(135deg,#b45309,#d97706);">📅 Daily Challenge</button>
         <button class="menu-btn" id="btn-career">Career Mode</button>
         <button class="menu-btn" id="btn-mp">Multiplayer</button>
         <div class="menu-grid">
@@ -349,6 +360,10 @@ export class MenuOverlay {
     });
     document.getElementById('btn-qp')?.addEventListener('click', () => {
       this.screen = 'quickplay';
+      this.render();
+    });
+    document.getElementById('btn-daily')?.addEventListener('click', () => {
+      this.screen = 'daily';
       this.render();
     });
     document.getElementById('btn-career')?.addEventListener('click', () => {
@@ -381,6 +396,177 @@ export class MenuOverlay {
       this.screen = 'home';
       this.render();
     });
+  }
+
+  private async renderDaily(): Promise<void> {
+    const ch = getDailyChallenge();
+    const clientId = getClientId();
+    const localDone = localStorage.getItem(`howzat_daily_done_${ch.dateKey}`) === '1';
+    let localInfo: { name: string; points: number; streak: number; ballsJudged: number; completedAt: string } | null = null;
+    try {
+      const raw = localStorage.getItem(`howzat_daily_done_info_${ch.dateKey}`);
+      if (raw) localInfo = JSON.parse(raw);
+    } catch {
+      localInfo = null;
+    }
+    const defaultName =
+      this.user?.email.split('@')[0] ||
+      this.mpPlayerName ||
+      localStorage.getItem('howzat_player_name') ||
+      '';
+
+    let showLeaderboard = false;
+    type DailyEntryItem = { id: string; name: string; points: number; streak: number; ballsJudged: number; isGuest: boolean; completedAt: string };
+
+    const draw = (
+      done: boolean,
+      myEntry: DailyEntryItem | null,
+      entries: DailyEntryItem[] | null,
+      err = ''
+    ) => {
+      const baseBowler = ch.bowlerFilter === 'spin' ? 'Spinners only' : ch.bowlerFilter === 'seam' ? 'Seamers only' : 'All bowlers';
+      const bowlerText = ch.bowlerArmFilter
+        ? `${ch.bowlerArmFilter === 'left' ? 'Left-arm' : 'Right-arm'} · ${baseBowler}`
+        : baseBowler;
+      const dayText = ch.testDay ? ` · Test Day ${ch.testDay}` : '';
+      const ballText = ch.ballAge ? ` · ${ch.ballAge.toUpperCase()} ball` : '';
+
+      if (showLeaderboard) {
+        const lbHtml =
+          entries === null
+            ? `<div style="opacity:0.75;font-size:12px;padding:14px 0;">Loading today's completions...</div>`
+            : entries.length === 0
+              ? `<div style="opacity:0.75;font-size:12px;padding:14px 0;">No one has completed today's challenge yet. Be the first!</div>`
+              : `<div style="max-height:260px;overflow-y:auto;margin-top:8px;">
+                  <div style="display:grid;grid-template-columns:28px 1fr 52px 78px;gap:4px;font-size:11px;opacity:0.7;padding:3px 0;border-bottom:1px solid rgba(148,163,184,0.2);">
+                    <span>#</span><span>Player</span><span style="text-align:right;">Pts</span><span style="text-align:right;">Done</span>
+                  </div>
+                  ${entries
+                    .map(
+                      (e, i) =>
+                        `<div style="display:grid;grid-template-columns:28px 1fr 52px 78px;gap:4px;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.12);">
+                          <span>#${i + 1}</span>
+                          <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
+                          <span style="text-align:right;">${e.points}</span>
+                          <span style="text-align:right;opacity:0.85;">${formatIstTime(e.completedAt)}</span>
+                        </div>`
+                    )
+                    .join('')}
+                </div>`;
+
+        this.el.innerHTML = `
+          <div class="menu-card">
+            <h2 class="menu-title">🏆 Today's Leaderboard</h2>
+            <p class="menu-sub">${ch.dateKey} · ${ch.title} · Earliest First</p>
+            ${lbHtml}
+            <button class="menu-btn secondary" id="btn-daily-lb-back" style="margin-top:12px;">Back</button>
+          </div>
+        `;
+
+        document.getElementById('btn-daily-lb-back')?.addEventListener('click', () => {
+          showLeaderboard = false;
+          draw(done, myEntry, entries);
+        });
+        return;
+      }
+
+      const info = myEntry ?? localInfo;
+      const myRank = myEntry && entries ? entries.findIndex((e) => e.id === myEntry.id) + 1 : 0;
+      const doneName = info?.name || defaultName || 'Umpire';
+      const doneTime = info?.completedAt ? formatIstTime(info.completedAt) : 'Today';
+
+      const actionHtml = done
+        ? `
+          <div class="stat-box" style="margin:10px 0;background:rgba(21,128,61,0.18);border:1px solid rgba(74,222,128,0.45);text-align:left;padding:10px 12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong style="color:#f8fafc;font-size:14px;">${doneName}</strong>
+              <span style="color:#86efac;font-weight:800;font-size:13px;">✅ Completed</span>
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;line-height:1.55;">
+              <div>Completed at: <strong>${doneTime}</strong>${myRank > 0 ? ` &nbsp;·&nbsp; Rank: <strong>#${myRank}</strong>` : ''}</div>
+              ${
+                info
+                  ? `<div>Points: <strong>${info.points}</strong> &nbsp;·&nbsp; Streak: <strong>${info.streak}</strong> &nbsp;·&nbsp; Balls: <strong>${info.ballsJudged}</strong></div>`
+                  : ''
+              }
+            </div>
+          </div>
+        `
+        : `
+          ${
+            !this.user
+              ? `<div class="form-group" style="margin-top:8px;">
+                  <label>Your Name</label>
+                  <input class="form-input" id="daily-name" maxlength="24" placeholder="Enter your name" value="${defaultName.replace(/"/g, '&quot;')}" />
+                 </div>`
+              : ''
+          }
+          ${err ? `<div class="err-text">${err}</div>` : ''}
+          <button class="menu-btn success" id="btn-start-daily">Start Challenge</button>
+        `;
+
+      this.el.innerHTML = `
+        <div class="menu-card">
+          <h2 class="menu-title">📅 Daily Challenge</h2>
+          <p class="menu-sub">${ch.dateKey} · <strong>${ch.title}</strong></p>
+          <div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.35);text-align:left;font-size:13px;line-height:1.45;margin-bottom:8px;">
+            <div style="font-weight:800;color:#fbbf24;margin-bottom:6px;">${ch.description}</div>
+            <ul style="margin:0 0 0 16px;padding:0;font-size:12px;opacity:0.9;line-height:1.5;">
+              <li><strong>Format:</strong> ${ch.format === 'test' ? 'Test' : 'Limited Overs'} · ${ch.callMode === 'lbw_wides' ? 'LBW & Wides' : 'LBW Only'}</li>
+              <li><strong>Conditions:</strong> ${ch.pitch.toUpperCase()} pitch · ${ch.conditions.toUpperCase()} · ${bowlerText}${dayText}${ballText}</li>
+              <li><strong>${ch.goalType === 'streak' ? 'Timer' : 'Limit'}:</strong> ${ch.goalType === 'streak' ? '' : `${ch.maxBalls} balls · `}${(ch.decisionLimitSec ?? DECISION_TIME_LIMIT).toFixed(1)}s per decision</li>
+              ${ch.cameraLock ? `<li><strong>Camera View:</strong> Locked to ${ch.cameraLock.toUpperCase()}</li>` : ''}
+              ${ch.maxWrong !== undefined ? `<li><strong>Mistake Limit:</strong> Max ${ch.maxWrong} wrong call${ch.maxWrong === 1 ? '' : 's'}</li>` : ''}
+              ${ch.failOnOverturnedDrs ? `<li><strong>DRS Rule:</strong> Any overturned DRS fails immediately</li>` : ''}
+              ${ch.streakMode ? `<li><strong>Lives:</strong> ${ch.drsLivesEnabled ? 'DRS Lives unlocked from Ball 1 (max 1)' : 'Sudden Death — No DRS Lives'}</li>` : ''}
+            </ul>
+          </div>
+          ${actionHtml}
+          <button class="menu-btn" id="btn-daily-lb" style="margin-top:8px;">🏆 Today's Leaderboard</button>
+          <button class="menu-btn secondary" id="btn-daily-back" style="margin-top:8px;">Back</button>
+        </div>
+      `;
+
+      document.getElementById('btn-daily-lb')?.addEventListener('click', () => {
+        showLeaderboard = true;
+        draw(done, myEntry, entries);
+      });
+
+      document.getElementById('btn-daily-back')?.addEventListener('click', () => {
+        this.screen = 'home';
+        this.render();
+      });
+
+      document.getElementById('btn-start-daily')?.addEventListener('click', () => {
+        const nameInput = document.getElementById('daily-name') as HTMLInputElement | null;
+        const chosenName = (nameInput ? nameInput.value : defaultName).trim().slice(0, 24);
+        if (!this.user && !chosenName) {
+          draw(done, myEntry, entries, 'Please enter your name first.');
+          return;
+        }
+        if (chosenName) {
+          this.mpPlayerName = chosenName;
+          localStorage.setItem('howzat_player_name', chosenName);
+        }
+        this.hide();
+        this.callbacks.onStartDailyChallenge(ch, chosenName || 'Umpire');
+      });
+    };
+
+    draw(localDone, null, null);
+    try {
+      const res = await ApiClient.getDailyLeaderboard(ch.dateKey, clientId);
+      if (this.screen === 'daily') {
+        const isDone = localDone || res.completedByClient;
+        if (res.completedByClient) localStorage.setItem(`howzat_daily_done_${ch.dateKey}`, '1');
+        if (res.myEntry) {
+          localStorage.setItem(`howzat_daily_done_info_${ch.dateKey}`, JSON.stringify(res.myEntry));
+        }
+        draw(isDone, res.myEntry, res.entries);
+      }
+    } catch {
+      if (this.screen === 'daily') draw(localDone, null, []);
+    }
   }
 
   private renderQuickPlay(): void {

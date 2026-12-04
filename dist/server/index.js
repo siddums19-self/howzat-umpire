@@ -51,6 +51,7 @@ var InMemoryDb = class {
   stats = /* @__PURE__ */ new Map();
   matches = /* @__PURE__ */ new Map();
   streaks = [];
+  dailies = [];
   async getUserByEmail(email) {
     const lower = email.toLowerCase();
     for (const u of this.users.values()) {
@@ -84,6 +85,15 @@ var InMemoryDb = class {
   }
   async getTopStreaks(sinceIso, limit, pitch) {
     return this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+  }
+  async saveDailyEntry(entry) {
+    const exists = this.dailies.some((e) => e.dateKey === entry.dateKey && e.clientId === entry.clientId);
+    if (exists) return false;
+    this.dailies.push(entry);
+    return true;
+  }
+  async getDailyEntries(dateKey, limit) {
+    return this.dailies.filter((e) => e.dateKey === dateKey).sort((a, b) => a.completedAt.localeCompare(b.completedAt)).slice(0, limit);
   }
 };
 var FirestoreDb = class {
@@ -129,6 +139,18 @@ var FirestoreDb = class {
   async getTopStreaks(sinceIso, limit, pitch) {
     const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
     return snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+  }
+  async saveDailyEntry(entry) {
+    const docId = `${entry.dateKey}_${entry.clientId}`;
+    const ref = this.fs.collection("dailyCompletions").doc(docId);
+    const existing = await ref.get();
+    if (existing.exists) return false;
+    await ref.set(entry);
+    return true;
+  }
+  async getDailyEntries(dateKey, limit) {
+    const snap = await this.fs.collection("dailyCompletions").where("dateKey", "==", dateKey).get();
+    return snap.docs.map((d) => d.data()).sort((a, b) => a.completedAt.localeCompare(b.completedAt)).slice(0, limit);
   }
 };
 var dbInstance = null;
@@ -344,6 +366,49 @@ careerRouter.put("/", requireAuth, async (req, res) => {
 // src/server/routes/stats.ts
 import crypto3 from "crypto";
 import { Router as Router3 } from "express";
+
+// src/shared/prng.ts
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function randRange(rng, min, max) {
+  return min + rng() * (max - min);
+}
+function randInt(rng, min, maxInclusive) {
+  return Math.floor(rng() * (maxInclusive - min + 1)) + min;
+}
+function randBool(rng, prob = 0.5) {
+  return rng() < prob;
+}
+function pick(rng, arr) {
+  return arr[Math.floor(rng() * arr.length)];
+}
+function hashSeed(baseSeed, ...parts) {
+  let h = baseSeed >>> 0;
+  for (const p of parts) {
+    h ^= p >>> 0;
+    h = Math.imul(h, 2246822507) >>> 0;
+    h ^= h >>> 13;
+    h = Math.imul(h, 3266489909) >>> 0;
+    h ^= h >>> 16;
+  }
+  return h >>> 0;
+}
+
+// src/shared/dailyChallenge.ts
+function getIstDateKey(now = /* @__PURE__ */ new Date()) {
+  const istMs = now.getTime() + 5.5 * 36e5;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+// src/server/routes/stats.ts
 var statsRouter = Router3();
 statsRouter.get("/", requireAuth, async (req, res) => {
   try {
@@ -463,6 +528,53 @@ statsRouter.get("/leaderboard", async (req, res) => {
     res.status(500).json({ error: "Failed to load leaderboard" });
   }
 });
+statsRouter.get("/daily", async (req, res) => {
+  try {
+    const dateKey = String(req.query.dateKey ?? getIstDateKey()).slice(0, 10);
+    const clientId = String(req.query.clientId ?? "").trim().slice(0, 64);
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+    const auth = token ? verifyToken(token) : null;
+    const identity = auth ? `user_${auth.userId}` : clientId;
+    const entries = await getDb().getDailyEntries(dateKey, 50);
+    const myEntry = identity ? entries.find((e) => e.clientId === identity) ?? null : null;
+    const completedByClient = Boolean(myEntry);
+    res.json({ dateKey, entries, completedByClient, myEntry });
+  } catch (err) {
+    console.error("[Stats] GET /daily error:", err);
+    res.status(500).json({ error: "Failed to load daily leaderboard" });
+  }
+});
+statsRouter.post("/daily", async (req, res) => {
+  try {
+    const { dateKey, clientId, name, points, streak, ballsJudged, isGuest } = req.body ?? {};
+    const cleanDate = String(dateKey ?? getIstDateKey()).slice(0, 10);
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+    const auth = token ? verifyToken(token) : null;
+    const rawClientId = String(clientId ?? "").trim().slice(0, 64);
+    const cleanIdentity = auth ? `user_${auth.userId}` : rawClientId;
+    if (!cleanIdentity) {
+      res.status(400).json({ error: "Missing clientId" });
+      return;
+    }
+    const cleanName = String(name ?? "Umpire").trim().slice(0, 24) || "Umpire";
+    const entry = {
+      id: crypto3.randomUUID(),
+      dateKey: cleanDate,
+      clientId: cleanIdentity,
+      name: cleanName,
+      points: Math.max(0, Math.floor(Number(points ?? 0))),
+      streak: Math.max(0, Math.floor(Number(streak ?? 0))),
+      ballsJudged: Math.max(0, Math.floor(Number(ballsJudged ?? 0))),
+      isGuest: Boolean(isGuest && !auth),
+      completedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const saved = await getDb().saveDailyEntry(entry);
+    res.json({ ok: true, saved, entry });
+  } catch (err) {
+    console.error("[Stats] POST /daily error:", err);
+    res.status(500).json({ error: "Failed to save daily completion" });
+  }
+});
 
 // src/server/ws/MultiplayerServer.ts
 import crypto4 from "crypto";
@@ -491,41 +603,6 @@ var BALL_DEAD_SPEED_THRESHOLD = 1.6;
 var BALL_DEAD_MIN_DELAY = 0.6;
 var BALL_DEAD_MAX_DELAY = 1;
 var UMPIRE_Z = PITCH_LENGTH + 1.1;
-
-// src/shared/prng.ts
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function() {
-    a |= 0;
-    a = a + 1831565813 | 0;
-    let t = Math.imul(a ^ a >>> 15, 1 | a);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-  };
-}
-function randRange(rng, min, max) {
-  return min + rng() * (max - min);
-}
-function randInt(rng, min, maxInclusive) {
-  return Math.floor(rng() * (maxInclusive - min + 1)) + min;
-}
-function randBool(rng, prob = 0.5) {
-  return rng() < prob;
-}
-function pick(rng, arr) {
-  return arr[Math.floor(rng() * arr.length)];
-}
-function hashSeed(baseSeed, ...parts) {
-  let h = baseSeed >>> 0;
-  for (const p of parts) {
-    h ^= p >>> 0;
-    h = Math.imul(h, 2246822507) >>> 0;
-    h ^= h >>> 13;
-    h = Math.imul(h, 3266489909) >>> 0;
-    h ^= h >>> 16;
-  }
-  return h >>> 0;
-}
 
 // src/shared/drs.ts
 function createInitialDrsState() {
@@ -1134,51 +1211,86 @@ function targetForBall(plan, ballInOver, difficulty) {
   const sym = plan.balance[idx];
   return sym === "A" === plan.aIsOut ? "OUT" : "NOT_OUT";
 }
-function getPitchPhysics(pitch, isSpinner, rng) {
+function getPitchPhysics(pitch, isSpinner, rng, testDay) {
+  let base;
   switch (pitch) {
     case "green":
-      return {
+      base = {
         restitution: randRange(rng, 0.5, 0.57),
         paceRetention: randRange(rng, 0.88, 0.93),
         seamMax: isSpinner ? 0.2 : 1.55,
         spinMult: 0.55
       };
+      break;
     case "dusty":
-      return {
+      base = {
         // low and occasionally uneven
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
         spinMult: 1.85
       };
+      break;
     case "bouncy":
-      return {
+      base = {
         restitution: randRange(rng, 0.64, 0.72),
         paceRetention: randRange(rng, 0.9, 0.95),
         seamMax: isSpinner ? 0.12 : 0.7,
         spinMult: 0.75
       };
+      break;
     case "flat":
     default:
-      return {
+      base = {
         restitution: randRange(rng, 0.5, 0.55),
         paceRetention: randRange(rng, 0.86, 0.91),
         seamMax: isSpinner ? 0.1 : 0.35,
         spinMult: 0.7
       };
+      break;
   }
+  if (testDay === 1) {
+    base.seamMax *= 1.25;
+    base.spinMult *= 0.65;
+    base.restitution += 0.02;
+  } else if (testDay === 2) {
+    base.spinMult *= 0.85;
+  } else if (testDay === 3) {
+    base.spinMult *= 1.25;
+    base.seamMax *= 0.9;
+  } else if (testDay === 4) {
+    base.spinMult *= 1.48;
+    base.seamMax *= 0.8;
+    base.restitution -= 0.02;
+  } else if (testDay === 5) {
+    base.spinMult *= 1.65;
+    base.seamMax *= 0.68;
+    base.restitution -= 0.03;
+    if (pitch === "dusty" || pitch === "flat") {
+      base.paceRetention -= 0.02;
+    }
+  }
+  base.restitution = Math.max(0.34, Math.min(0.76, base.restitution));
+  base.paceRetention = Math.max(0.72, Math.min(0.96, base.paceRetention));
+  return base;
 }
-function getSwingAccel(conditions, format, pitch, isSpinner, rng, difficulty = "easy") {
+function getSwingAccel(conditions, format, pitch, isSpinner, rng, difficulty = "easy", ballAge, testDay) {
   if (isSpinner) return { swingAccel: 0, lateSwingFactor: 0 };
   let baseMax = 1;
   if (conditions === "overcast") baseMax = 1.9;
   else if (conditions === "night") baseMax = 1.35;
   if (difficulty === "realistic") baseMax *= conditions === "overcast" ? 1.75 : conditions === "night" ? 1.6 : 1.45;
   const formatMult = format === "test" ? 1.15 : 0.85;
-  const lateSwingFactor = format === "test" ? pitch === "dusty" || pitch === "flat" ? randBool(rng, 0.25) ? 0.5 : 0.25 : 0.25 : 0.12;
+  const effectiveAge = ballAge ?? (testDay === 1 ? "new" : "semi");
+  const ageSwingMult = effectiveAge === "new" ? 1.35 : effectiveAge === "old" ? 0.32 : 0.9;
+  const ageLateBonus = effectiveAge === "new" ? 0.12 : effectiveAge === "old" ? -0.1 : 0;
+  const daySwingMult = testDay === 5 && pitch === "flat" ? 0.65 : 1;
+  const rawLate = format === "test" ? pitch === "dusty" || pitch === "flat" ? randBool(rng, 0.25) ? 0.5 : 0.25 : 0.25 : 0.12;
+  const lateSwingFactor = Math.max(0.05, rawLate + ageLateBonus);
   const dir = randBool(rng, 0.5) ? 1 : -1;
+  const maxSwing = baseMax * formatMult * ageSwingMult * daySwingMult;
   return {
-    swingAccel: dir * randRange(rng, 0.2, baseMax * formatMult),
+    swingAccel: dir * randRange(rng, Math.min(0.15, maxSwing * 0.4), Math.max(0.2, maxSwing)),
     lateSwingFactor
   };
 }
@@ -1217,7 +1329,9 @@ function generateDelivery(options) {
     difficulty,
     forcedTarget,
     callMode = "lbw_only",
-    tighterCalls = false
+    tighterCalls = false,
+    testDay,
+    ballAge
   } = options;
   const rng = mulberry32(seed);
   const legSign = batsmanHand === "right" ? 1 : -1;
@@ -1261,7 +1375,9 @@ function generateDelivery(options) {
     missesBody,
     isWide,
     wideUmpiresCall,
-    tighterCalls
+    tighterCalls,
+    testDay,
+    ballAge
   });
 }
 function solveForTarget(ctx) {
@@ -1280,7 +1396,9 @@ function solveForTarget(ctx) {
     missesBody,
     isWide,
     wideUmpiresCall,
-    tighterCalls = false
+    tighterCalls = false,
+    testDay,
+    ballAge
   } = ctx;
   const rng = mulberry32(hashSeed(seed, attempt + 1));
   let notOutReason = "missing_off";
@@ -1311,7 +1429,7 @@ function solveForTarget(ctx) {
   const speedMs = speedKmh / 3.6;
   const intoSign = intoBatsmanSign(batsmanHand);
   const damp = attempt >= 6 ? 0.35 : attempt >= 2 ? 0.65 : 1;
-  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng);
+  const pitchPhys = getPitchPhysics(pitch, bowler.isSpinner, rng, testDay);
   pitchPhys.restitution += variation.bounceDelta;
   pitchPhys.paceRetention = Math.min(0.97, pitchPhys.paceRetention + variation.paceRetentionDelta);
   const swingRaw = getSwingAccel(
@@ -1320,7 +1438,9 @@ function solveForTarget(ctx) {
     pitch,
     bowler.isSpinner,
     rng,
-    difficulty
+    difficulty,
+    ballAge,
+    testDay
   );
   let swingAccel = swingRaw.swingAccel * variation.swingMult * damp;
   if (variation.swingDir) swingAccel = Math.abs(swingAccel) * variation.swingDir * intoSign;
@@ -1335,11 +1455,14 @@ function solveForTarget(ctx) {
   if (realistic) {
     spinDeviation *= 1.3;
   }
-  spinDeviation *= variation.turnMult;
+  if (testDay && testDay >= 4) {
+    driftAccel *= testDay === 5 ? 1.25 : 1.12;
+  }
+  spinDeviation = Math.max(-3.8, Math.min(3.8, spinDeviation * variation.turnMult * damp));
   driftAccel *= variation.driftMult;
-  spinDeviation *= damp;
   driftAccel *= damp;
-  let seamDeviation = bowler.isSpinner ? 0 : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1)) * damp;
+  const ageSeamMult = ballAge === "new" ? 1.15 : ballAge === "old" ? 0.72 : 1;
+  let seamDeviation = bowler.isSpinner ? 0 : (randBool(rng, 0.5) ? 1 : -1) * randRange(rng, 0.05, pitchPhys.seamMax * (realistic ? 1.5 : 1) * ageSeamMult) * damp;
   seamDeviation *= variation.seamMult;
   if (variation.seamDir && !bowler.isSpinner) seamDeviation = Math.abs(seamDeviation) * variation.seamDir * intoSign;
   const releasePos = {
