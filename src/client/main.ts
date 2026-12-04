@@ -757,6 +757,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     decision,
     verdict: currentVerdict,
     drsState,
+    maxMargin: matchSettings.streakMode && streakLives > 0 ? 0.05 : undefined,
   });
   drsState = drs.nextDrsState;
   lastDrsOutcome = drs;
