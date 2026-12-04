@@ -120,6 +120,7 @@ function mpReadyNext(): void {
   renderHud();
 }
 let mpPlayers: MpPlayerSummary[] = [];
+let mpVisiblePlayers: MpPlayerSummary[] = [];
 let mpBallIndex = 0;
 let mpIsPrivate = false;
 let mpIsHost = false;
@@ -284,6 +285,7 @@ const menu = new MenuOverlay(
       mpRoomCode = lobby.code;
       mpMyId = lobby.myId;
       mpPlayers = lobby.players;
+      mpVisiblePlayers = lobby.players;
       mpIsPrivate = true;
       mpIsHost = lobby.hostId === lobby.myId;
       matchSettings = {
@@ -320,6 +322,7 @@ const menu = new MenuOverlay(
       mpActive = true;
       mpClient = client;
       mpPlayers = players;
+      mpVisiblePlayers = players;
       mpIsPrivate = isPrivate;
       mpIsHost = isHost;
       mpStandings = [];
@@ -414,7 +417,10 @@ const menu = new MenuOverlay(
           }
         } else if (t === 'leaderboard') {
           mpPlayers = (msg.players as MpPlayerSummary[]) ?? mpPlayers;
-          renderHud();
+          if (uiState !== 'drs_intro' && uiState !== 'replay') {
+            mpVisiblePlayers = mpPlayers;
+            renderHud();
+          }
         } else if (t === 'match_end') {
           clearMpNextCountdown();
           window.clearInterval(mpOverTimer);
@@ -937,6 +943,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       audio.playResultStinger(res.correct);
       if (mpActive) {
         uiState = 'result';
+        mpVisiblePlayers = mpPlayers;
         startMpNextCountdown();
         renderHud();
       } else {
@@ -1412,7 +1419,8 @@ function renderHud(caption = ''): void {
   }
 
   const canChangeCam = !mpActive && !activeDailyChallenge?.cameraLock && (uiState === 'ready' || uiState === 'result');
-  const rankedPlayers = mpPlayers.map((p, idx) => ({ p, rank: idx + 1 }));
+  const boardSource = mpVisiblePlayers.length > 0 ? mpVisiblePlayers : mpPlayers;
+  const rankedPlayers = boardSource.map((p, idx) => ({ p, rank: idx + 1 }));
   let visibleBoardPlayers = rankedPlayers;
   if (!mpBoardExpanded && rankedPlayers.length > 3) {
     const myIdx = rankedPlayers.findIndex((x) => x.p.id === mpMyId);
@@ -1427,7 +1435,7 @@ function renderHud(caption = ''): void {
         ${mpRoomCode ? `<div style="font-weight:800;color:#fbbf24;margin-bottom:3px;">Room: ${mpRoomCode}</div>` : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;gap:6px;">
           <span style="font-weight:800;">Leaderboard</span>
-          ${mpPlayers.length > 3 ? `<button id="btn-toggle-mp-board" aria-label="${mpBoardExpanded ? 'Collapse leaderboard' : 'Expand leaderboard'}" style="width:20px;height:20px;padding:0;line-height:18px;text-align:center;border-radius:5px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.14);color:#fff;font-size:13px;font-weight:800;cursor:pointer;">${mpBoardExpanded ? '−' : '+'}</button>` : ''}
+          ${boardSource.length > 3 ? `<button id="btn-toggle-mp-board" aria-label="${mpBoardExpanded ? 'Collapse leaderboard' : 'Expand leaderboard'}" style="width:20px;height:20px;padding:0;line-height:18px;text-align:center;border-radius:5px;border:1px solid rgba(255,255,255,0.28);background:rgba(255,255,255,0.14);color:#fff;font-size:13px;font-weight:800;cursor:pointer;">${mpBoardExpanded ? '−' : '+'}</button>` : ''}
         </div>
         ${visibleBoardPlayers
           .map(({ p, rank }) => {
