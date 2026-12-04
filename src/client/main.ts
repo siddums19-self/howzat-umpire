@@ -232,8 +232,7 @@ const menu = new MenuOverlay(
           streakMode: challenge.streakMode,
           testDay: challenge.testDay,
           ballAge: challenge.ballAge,
-        },
-        challenge.seed
+        }
       );
       if (challenge.streakMode && challenge.drsLivesEnabled) {
         streak10Shown = true;
@@ -1517,7 +1516,7 @@ function renderHud(caption = ''): void {
     if (activeDailyChallenge) {
       dailyCompleted = false;
       dailySubmitted = false;
-      startMatch(matchSettings, activeDailyChallenge.seed);
+      startMatch(matchSettings);
       if (activeDailyChallenge.streakMode && activeDailyChallenge.drsLivesEnabled) {
         streak10Shown = true;
       }
