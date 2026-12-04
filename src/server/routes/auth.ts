@@ -17,9 +17,14 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 authRouter.post('/signup', async (req, res) => {
   try {
+    const name = String(req.body?.name ?? '').trim().slice(0, 24);
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
 
+    if (!name) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
     if (!EMAIL_RE.test(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
@@ -40,14 +45,15 @@ authRouter.post('/signup', async (req, res) => {
     const userId = crypto.randomUUID();
     await db.createUser({
       id: userId,
+      name,
       email,
       passwordHash,
       createdAt: new Date().toISOString(),
     });
 
-    const token = signToken({ userId, email });
+    const token = signToken({ userId, email, name });
     setAuthCookie(res, token);
-    res.status(201).json({ user: { id: userId, email }, token });
+    res.status(201).json({ user: { id: userId, email, name }, token });
   } catch (err) {
     console.error('[Auth] Signup error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -72,9 +78,10 @@ authRouter.post('/login', loginRateLimiter, async (req, res) => {
       return;
     }
 
-    const token = signToken({ userId: user.id, email: user.email });
+    const displayName = user.name || user.email.split('@')[0];
+    const token = signToken({ userId: user.id, email: user.email, name: displayName });
     setAuthCookie(res, token);
-    res.json({ user: { id: user.id, email: user.email }, token });
+    res.json({ user: { id: user.id, email: user.email, name: displayName }, token });
   } catch (err) {
     console.error('[Auth] Login error:', err);
     res.status(500).json({ error: 'Server error' });
@@ -86,6 +93,8 @@ authRouter.post('/logout', (_req, res) => {
   res.json({ ok: true });
 });
 
-authRouter.get('/me', requireAuth, (req: AuthedRequest, res) => {
-  res.json({ user: { id: req.user!.userId, email: req.user!.email } });
+authRouter.get('/me', requireAuth, async (req: AuthedRequest, res) => {
+  const user = await getDb().getUserById(req.user!.userId);
+  const name = user?.name || req.user!.name || req.user!.email.split('@')[0];
+  res.json({ user: { id: req.user!.userId, email: req.user!.email, name } });
 });

@@ -3,6 +3,7 @@ import { CareerSaveState, createInitialCareerSave } from '@shared/career';
 
 export interface UserRecord {
   id: string;
+  name?: string;
   email: string;
   passwordHash: string;
   createdAt: string;

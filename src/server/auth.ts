@@ -19,6 +19,7 @@ function getJwtSecret(): string {
 export interface AuthPayload {
   userId: string;
   email: string;
+  name?: string;
 }
 
 export function signToken(payload: AuthPayload): string {

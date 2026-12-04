@@ -5,6 +5,7 @@ import { CareerSaveState } from '@shared/career';
 export interface AuthUser {
   id: string;
   email: string;
+  name?: string;
 }
 
 export interface UserStats {
@@ -100,10 +101,10 @@ export const ApiClient = {
     await setAuthToken(res.token);
     return res;
   },
-  signup: async (email: string, password: string) => {
+  signup: async (name: string, email: string, password: string) => {
     const res = await req<{ user: AuthUser; token?: string }>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ name, email, password }),
     });
     await setAuthToken(res.token);
     return res;

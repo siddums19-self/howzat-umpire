@@ -1267,6 +1267,7 @@ function renderHud(caption = ''): void {
         `;
       } else if (matchSettings.streakMode) {
         const defaultName =
+          menu.getUser()?.name ||
           menu.getUser()?.email.split('@')[0] ||
           localStorage.getItem('howzat_player_name') ||
           'Umpire';

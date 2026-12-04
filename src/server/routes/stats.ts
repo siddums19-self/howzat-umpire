@@ -93,7 +93,9 @@ statsRouter.post('/ball', requireAuth, async (req: AuthedRequest, res) => {
 statsRouter.post('/streak', async (req, res) => {
   try {
     const { name, streak, points, callMode, pitch, isGuest } = req.body ?? {};
-    const cleanName = String(name ?? 'Umpire').trim().slice(0, 24) || 'Umpire';
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+    const auth = token ? verifyToken(token) : null;
+    const cleanName = (auth?.name?.trim() || String(name ?? '').trim() || auth?.email.split('@')[0] || 'Umpire').slice(0, 24);
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
     const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
@@ -165,7 +167,7 @@ statsRouter.post('/daily', async (req, res) => {
       res.status(400).json({ error: 'Missing clientId' });
       return;
     }
-    const cleanName = String(name ?? 'Umpire').trim().slice(0, 24) || 'Umpire';
+    const cleanName = (auth?.name?.trim() || String(name ?? '').trim() || auth?.email.split('@')[0] || 'Umpire').slice(0, 24);
     const entry = {
       id: crypto.randomUUID(),
       dateKey: cleanDate,

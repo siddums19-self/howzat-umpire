@@ -271,8 +271,13 @@ var authRouter = Router();
 var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 authRouter.post("/signup", async (req, res) => {
   try {
+    const name = String(req.body?.name ?? "").trim().slice(0, 24);
     const email = String(req.body?.email ?? "").trim().toLowerCase();
     const password = String(req.body?.password ?? "");
+    if (!name) {
+      res.status(400).json({ error: "Please enter your name." });
+      return;
+    }
     if (!EMAIL_RE.test(email)) {
       res.status(400).json({ error: "Please enter a valid email address." });
       return;
@@ -291,13 +296,14 @@ authRouter.post("/signup", async (req, res) => {
     const userId = crypto2.randomUUID();
     await db.createUser({
       id: userId,
+      name,
       email,
       passwordHash,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     });
-    const token = signToken({ userId, email });
+    const token = signToken({ userId, email, name });
     setAuthCookie(res, token);
-    res.status(201).json({ user: { id: userId, email }, token });
+    res.status(201).json({ user: { id: userId, email, name }, token });
   } catch (err) {
     console.error("[Auth] Signup error:", err);
     res.status(500).json({ error: "Server error" });
@@ -318,9 +324,10 @@ authRouter.post("/login", loginRateLimiter, async (req, res) => {
       res.status(401).json({ error: "Invalid email or password." });
       return;
     }
-    const token = signToken({ userId: user.id, email: user.email });
+    const displayName = user.name || user.email.split("@")[0];
+    const token = signToken({ userId: user.id, email: user.email, name: displayName });
     setAuthCookie(res, token);
-    res.json({ user: { id: user.id, email: user.email }, token });
+    res.json({ user: { id: user.id, email: user.email, name: displayName }, token });
   } catch (err) {
     console.error("[Auth] Login error:", err);
     res.status(500).json({ error: "Server error" });
@@ -330,8 +337,10 @@ authRouter.post("/logout", (_req, res) => {
   clearAuthCookie(res);
   res.json({ ok: true });
 });
-authRouter.get("/me", requireAuth, (req, res) => {
-  res.json({ user: { id: req.user.userId, email: req.user.email } });
+authRouter.get("/me", requireAuth, async (req, res) => {
+  const user = await getDb().getUserById(req.user.userId);
+  const name = user?.name || req.user.name || req.user.email.split("@")[0];
+  res.json({ user: { id: req.user.userId, email: req.user.email, name } });
 });
 
 // src/server/routes/career.ts
@@ -487,7 +496,9 @@ statsRouter.post("/ball", requireAuth, async (req, res) => {
 statsRouter.post("/streak", async (req, res) => {
   try {
     const { name, streak, points, callMode, pitch, isGuest } = req.body ?? {};
-    const cleanName = String(name ?? "Umpire").trim().slice(0, 24) || "Umpire";
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+    const auth = token ? verifyToken(token) : null;
+    const cleanName = (auth?.name?.trim() || String(name ?? "").trim() || auth?.email.split("@")[0] || "Umpire").slice(0, 24);
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
     const validPitches = /* @__PURE__ */ new Set(["green", "dusty", "bouncy", "flat"]);
@@ -556,7 +567,7 @@ statsRouter.post("/daily", async (req, res) => {
       res.status(400).json({ error: "Missing clientId" });
       return;
     }
-    const cleanName = String(name ?? "Umpire").trim().slice(0, 24) || "Umpire";
+    const cleanName = (auth?.name?.trim() || String(name ?? "").trim() || auth?.email.split("@")[0] || "Umpire").slice(0, 24);
     const entry = {
       id: crypto3.randomUUID(),
       dateKey: cleanDate,
@@ -1818,7 +1829,7 @@ var MultiplayerServer = class {
     }
     const auth = token ? verifyToken(token) : null;
     const userId = auth ? auth.userId : `guest-${crypto4.randomUUID()}`;
-    const defaultName = auth ? auth.email.split("@")[0] : "Guest";
+    const defaultName = auth ? auth.name || auth.email.split("@")[0] : "Guest";
     this.send(ws, { type: "connected", userId, email: defaultName });
     ws.on("message", (raw) => {
       try {

@@ -234,6 +234,10 @@ export class MenuOverlay {
         <p class="menu-sub">Password must be 8+ characters with at least one number.</p>
         <form id="signup-form">
           <div class="form-group">
+            <label>Name</label>
+            <input class="form-input" type="text" id="su-name" required maxlength="24" placeholder="Display name for leaderboards" />
+          </div>
+          <div class="form-group">
             <label>Email</label>
             <input class="form-input" type="email" id="su-email" required />
           </div>
@@ -251,10 +255,11 @@ export class MenuOverlay {
     document.getElementById('signup-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       this.errorMsg = '';
+      const name = (document.getElementById('su-name') as HTMLInputElement).value.trim();
       const email = (document.getElementById('su-email') as HTMLInputElement).value;
       const pw = (document.getElementById('su-pw') as HTMLInputElement).value;
       try {
-        const res = await ApiClient.signup(email, pw);
+        const res = await ApiClient.signup(name, email, pw);
         this.user = res.user;
         this.isGuest = false;
         this.careerSave = await ApiClient.getCareer();
@@ -334,7 +339,7 @@ export class MenuOverlay {
     this.el.innerHTML = `
       <div class="menu-card">
         <h1 class="menu-title">HOWZAT!</h1>
-        <p class="menu-sub">Signed in as <strong>${this.user?.email}</strong> · Rating: ${this.careerSave?.umpireRating ?? 1000}</p>
+        <p class="menu-sub">Signed in as <strong>${this.user?.name || this.user?.email}</strong> · Rating: ${this.careerSave?.umpireRating ?? 1000}</p>
         ${
           resumeAssignment
             ? `<button class="menu-btn success" id="btn-resume">Resume Career: ${resumeAssignment.title} (Over ${resume!.over}.${resume!.ballInOver})</button>`
@@ -410,6 +415,7 @@ export class MenuOverlay {
       localInfo = null;
     }
     const defaultName =
+      this.user?.name ||
       this.user?.email.split('@')[0] ||
       this.mpPlayerName ||
       localStorage.getItem('howzat_player_name') ||
@@ -982,6 +988,7 @@ export class MenuOverlay {
 
     if (!this.mpPlayerName) {
       this.mpPlayerName =
+        this.user?.name ||
         this.user?.email.split('@')[0] ||
         localStorage.getItem('howzat_player_name') ||
         '';

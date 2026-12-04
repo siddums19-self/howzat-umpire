@@ -139,7 +139,7 @@ export class MultiplayerServer {
     }
     const auth = token ? verifyToken(token) : null;
     const userId = auth ? auth.userId : `guest-${crypto.randomUUID()}`;
-    const defaultName = auth ? auth.email.split('@')[0] : 'Guest';
+    const defaultName = auth ? (auth.name || auth.email.split('@')[0]) : 'Guest';
 
     this.send(ws, { type: 'connected', userId, email: defaultName });
 
