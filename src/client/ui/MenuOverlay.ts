@@ -438,17 +438,16 @@ export class MenuOverlay {
             : entries.length === 0
               ? `<div style="opacity:0.75;font-size:12px;padding:14px 0;">No one has completed today's challenge yet. Be the first!</div>`
               : `<div style="max-height:260px;overflow-y:auto;margin-top:8px;">
-                  <div style="display:grid;grid-template-columns:28px 1fr 52px 78px;gap:4px;font-size:11px;opacity:0.7;padding:3px 0;border-bottom:1px solid rgba(148,163,184,0.2);">
-                    <span>#</span><span>Player</span><span style="text-align:right;">Pts</span><span style="text-align:right;">Done</span>
+                  <div style="display:grid;grid-template-columns:28px 1fr 56px;gap:4px;font-size:11px;opacity:0.7;padding:3px 0;border-bottom:1px solid rgba(148,163,184,0.2);">
+                    <span>#</span><span>Player</span><span style="text-align:right;">Pts</span>
                   </div>
                   ${entries
                     .map(
                       (e, i) =>
-                        `<div style="display:grid;grid-template-columns:28px 1fr 52px 78px;gap:4px;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.12);">
+                        `<div style="display:grid;grid-template-columns:28px 1fr 56px;gap:4px;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.12);">
                           <span>#${i + 1}</span>
                           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
                           <span style="text-align:right;">${e.points}</span>
-                          <span style="text-align:right;opacity:0.85;">${formatIstTime(e.completedAt)}</span>
                         </div>`
                     )
                     .join('')}
