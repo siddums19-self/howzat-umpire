@@ -82,8 +82,14 @@ body,
 
 @media (max-width: 640px) {
   .hud-stats {
-    max-width: calc(100vw - 186px - var(--safe-left) - var(--safe-right));
+    max-width: calc(100vw - 178px - var(--safe-left) - var(--safe-right));
     min-width: 0;
+    font-size: 12px;
+    padding: 6px 9px;
+  }
+  #fps-meter {
+    font-size: 10.5px;
+    padding: 5px 7px;
   }
   .hud-cam-row {
     gap: 4px;
