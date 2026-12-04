@@ -14,7 +14,7 @@ import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
 import { ApiClient, getClientId } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
-import { AppSettings, MenuOverlay, MpLobbyInfo } from './ui/MenuOverlay';
+import { AppSettings, CAL_19_SVG, MenuOverlay, MpLobbyInfo } from './ui/MenuOverlay';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hud = document.getElementById('hud') as HTMLDivElement;
@@ -159,7 +159,6 @@ function stopDecisionTimer(): void {
 let lastResultHtml = '';
 let fpsText = '60 fps (auto)';
 let contextLost = false;
-let portraitHintDismissed = false;
 let lastTickSec = 3;
 
 const audio = new AudioEngine();
@@ -1067,7 +1066,7 @@ function scoringPopupHtml(): string {
       : '';
     return `
       <div class="result-card" style="max-width:340px;text-align:left;pointer-events:auto;">
-        <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">📅 Daily: ${activeDailyChallenge.title}</div>
+        <div style="font-size:18px;font-weight:900;margin-bottom:6px;text-align:center;">${CAL_19_SVG} Daily: ${activeDailyChallenge.title}</div>
         <ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;">
           <li><strong>Today's Goal:</strong> ${activeDailyChallenge.description}</li>
           <li><strong>Conditions:</strong> ${activeDailyChallenge.pitch.toUpperCase()} pitch · ${activeDailyChallenge.conditions.toUpperCase()} · ${bowlerRule}${dayInfo}${ballInfo}</li>
@@ -1122,7 +1121,6 @@ function renderHud(caption = ''): void {
   const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
   const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
   const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
-  const isPortrait = window.innerHeight > window.innerWidth;
   const bowlerText = currentParams
     ? `${currentParams.bowler.name}, ${bowlerTypeLabel(currentParams.bowler)}, ${currentParams.bowlingSide} the wicket`
     : 'Ready at the crease';
@@ -1414,11 +1412,6 @@ function renderHud(caption = ''): void {
     `;
   }
 
-  const hintHtml =
-    isPortrait && !portraitHintDismissed
-      ? `<div class="rotate-hint">Rotate for the best view <button id="btn-dismiss-hint" style="pointer-events:auto;background:none;border:none;color:#0369a1;font-weight:700;cursor:pointer;">✕</button></div>`
-      : '';
-
   const canChangeCam = !mpActive && !activeDailyChallenge?.cameraLock && (uiState === 'ready' || uiState === 'result');
   const rankedPlayers = mpPlayers.map((p, idx) => ({ p, rank: idx + 1 }));
   let visibleBoardPlayers = rankedPlayers;
@@ -1473,7 +1466,6 @@ function renderHud(caption = ''): void {
       </div>
     </div>
     <div class="hud-center">
-      ${hintHtml}
       ${centerHtml}
     </div>
     ${uiState === 'drs_intro' && lastDrsOutcome ? `<div class="drs-review-pop">${lastDrsOutcome.reviewingTeam === 'batting' ? '📺 BATTER REVIEWS!' : '📺 BOWLER REVIEWS!'}</div>` : ''}
@@ -1586,10 +1578,6 @@ function renderHud(caption = ''): void {
       scene.setCameraView(v);
       renderHud();
     });
-  });
-  document.getElementById('btn-dismiss-hint')?.addEventListener('click', () => {
-    portraitHintDismissed = true;
-    renderHud();
   });
 }
 

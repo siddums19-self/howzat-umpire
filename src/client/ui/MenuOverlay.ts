@@ -19,6 +19,32 @@ import { ApiClient, AuthUser, getClientId, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
 import { DailyChallengeSpec, formatIstTime, getDailyChallenge } from '@shared/dailyChallenge';
+
+export const CAL_19_SVG = `<svg class="cal-19-svg" viewBox="0 0 24 24" aria-hidden="true">
+  <defs>
+    <linearGradient id="calRed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f87171"/>
+      <stop offset="100%" stop-color="#dc2626"/>
+    </linearGradient>
+    <linearGradient id="calBody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="85%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+    <clipPath id="calClip">
+      <rect x="2" y="3.5" width="20" height="18.5" rx="4"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#calClip)">
+    <rect x="2" y="3.5" width="20" height="18.5" fill="url(#calBody)"/>
+    <rect x="2" y="3.5" width="20" height="5.8" fill="url(#calRed)"/>
+    <rect x="2" y="9.3" width="20" height="0.7" fill="rgba(0,0,0,0.12)"/>
+  </g>
+  <rect x="2" y="3.5" width="20" height="18.5" rx="4" fill="none" stroke="rgba(15,23,42,0.18)" stroke-width="0.6"/>
+  <rect x="6.6" y="1.5" width="2.2" height="3.8" rx="1.1" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.5"/>
+  <rect x="15.2" y="1.5" width="2.2" height="3.8" rx="1.1" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.5"/>
+  <text x="12" y="18.8" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="10.2" font-weight="800" fill="#111827" letter-spacing="-0.4">19</text>
+</svg>`;
 import { normalizeRoomCode } from '@shared/multiplayer';
 
 export interface AppSettings {
@@ -191,7 +217,6 @@ export class MenuOverlay {
           ${this.errorMsg ? `<div class="err-text">${this.errorMsg}</div>` : ''}
           <button class="menu-btn" type="submit">Login</button>
         </form>
-        <button class="menu-btn secondary" id="btn-go-signup">Sign up</button>
         <button class="menu-btn secondary" id="btn-auth-back">Back</button>
       </div>
     `;
@@ -214,12 +239,6 @@ export class MenuOverlay {
       }
     });
 
-    document.getElementById('btn-go-signup')?.addEventListener('click', () => {
-      this.errorMsg = '';
-      this.screen = 'signup';
-      this.render();
-    });
-
     document.getElementById('btn-auth-back')?.addEventListener('click', () => {
       this.errorMsg = '';
       this.screen = 'home';
@@ -239,16 +258,16 @@ export class MenuOverlay {
           </div>
           <div class="form-group">
             <label>Email</label>
-            <input class="form-input" type="email" id="su-email" required />
+            <input class="form-input" type="email" id="su-email" required placeholder="you@example.com" />
           </div>
           <div class="form-group">
             <label>Password</label>
-            <input class="form-input" type="password" id="su-pw" required minlength="8" />
+            <input class="form-input" type="password" id="su-pw" required minlength="8" placeholder="••••••••" />
           </div>
           ${this.errorMsg ? `<div class="err-text">${this.errorMsg}</div>` : ''}
           <button class="menu-btn" type="submit">Sign up</button>
         </form>
-        <button class="menu-btn secondary" id="btn-back-auth">Back to Login</button>
+        <button class="menu-btn secondary" id="btn-back-auth">Back to Main Menu</button>
       </div>
     `;
 
@@ -273,7 +292,7 @@ export class MenuOverlay {
 
     document.getElementById('btn-back-auth')?.addEventListener('click', () => {
       this.errorMsg = '';
-      this.screen = 'auth';
+      this.screen = 'home';
       this.render();
     });
   }
@@ -282,6 +301,9 @@ export class MenuOverlay {
     if (!this.user) {
       this.el.innerHTML = `
         <div class="menu-card">
+          <div style="display:flex;justify-content:flex-end;align-items:center;margin-bottom:4px;">
+            <button id="btn-settings" style="background:none;border:none;padding:2px 4px;cursor:pointer;color:#cbd5e1;font-size:12px;font-weight:700;">⚙️ Settings</button>
+          </div>
           <h1 class="menu-title">🏏 HOWZAT! <span style="font-size:15px;color:#fbbf24;font-weight:700;">The Umpire's Call</span></h1>
           <div class="welcome-hero">
             <div class="welcome-hero-lead">Hi Cricket Fanatic, you are at the right place!</div>
@@ -298,13 +320,20 @@ export class MenuOverlay {
             <button class="menu-btn" id="btn-mp">Multiplayer</button>
           </div>
           <div style="max-width:350px;margin:8px auto 0;">
-            <button class="menu-btn" id="btn-daily" style="margin-top:0;padding:9px 12px;font-size:13.5px;background:linear-gradient(135deg,#b45309,#d97706);">📅 Daily Challenge</button>
+            <button class="menu-btn" id="btn-daily" style="margin-top:0;padding:9px 12px;font-size:13.5px;background:linear-gradient(135deg,#b45309,#d97706);">${CAL_19_SVG} Daily Challenge</button>
           </div>
-          <div style="text-align:center;margin-top:12px;">
-            <a href="#" id="link-login" style="color:#38bdf8;font-size:13px;font-weight:700;text-decoration:underline;">Login</a>
+          <div style="text-align:center;margin-top:12px;font-size:12px;color:#cbd5e1;">
+            Save career &amp; stats:
+            <a href="#" id="btn-home-login" style="color:#38bdf8;font-weight:700;text-decoration:underline;margin-left:4px;">Login</a>
+            <span style="opacity:0.5;margin:0 4px;">·</span>
+            <a href="#" id="btn-home-signup" style="color:#4ade80;font-weight:700;text-decoration:underline;">Sign Up</a>
           </div>
         </div>
       `;
+      document.getElementById('btn-settings')?.addEventListener('click', () => {
+        this.screen = 'settings';
+        this.render();
+      });
       document.getElementById('btn-qp')?.addEventListener('click', () => {
         this.screen = 'quickplay';
         this.render();
@@ -322,10 +351,16 @@ export class MenuOverlay {
         this.render();
         void this.ensureMpClient();
       });
-      document.getElementById('link-login')?.addEventListener('click', (e) => {
+      document.getElementById('btn-home-login')?.addEventListener('click', (e) => {
         e.preventDefault();
         this.errorMsg = '';
         this.screen = 'auth';
+        this.render();
+      });
+      document.getElementById('btn-home-signup')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        this.errorMsg = '';
+        this.screen = 'signup';
         this.render();
       });
       return;
@@ -336,24 +371,43 @@ export class MenuOverlay {
       ? CAREER_ASSIGNMENTS.find((a) => a.id === resume.assignmentId)
       : null;
 
+    const displayName = this.user?.name || this.user?.email.split('@')[0] || 'Umpire';
+    const careerPts = this.careerSave?.umpireRating ?? 1000;
+
     this.el.innerHTML = `
       <div class="menu-card">
-        <h1 class="menu-title">HOWZAT!</h1>
-        <p class="menu-sub">Signed in as <strong>${this.user?.name || this.user?.email}</strong> · Rating: ${this.careerSave?.umpireRating ?? 1000}</p>
+        <div style="display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-bottom:4px;">
+          <button id="btn-settings" style="background:none;border:none;padding:2px 4px;cursor:pointer;color:#cbd5e1;font-size:12px;font-weight:700;">⚙️ Settings</button>
+          <a href="#" id="btn-logout" style="color:#f87171;font-size:12px;font-weight:700;text-decoration:underline;">Logout</a>
+        </div>
+        <h1 class="menu-title">🏏 HOWZAT! <span style="font-size:15px;color:#fbbf24;font-weight:700;">The Umpire's Call</span></h1>
+        <div class="welcome-hero">
+          <div class="welcome-hero-lead">Hi Cricket Fanatic, you are at the right place!</div>
+          <div class="welcome-hero-body">
+            Step onto the pitch, <strong>be in the shoes of the umpire</strong>, and see the game from their eyes now.
+          </div>
+          <div class="welcome-hero-cta">
+            <span>Come, Let's start!</span>
+            <span class="welcome-hero-sig">— Siddu</span>
+          </div>
+        </div>
+        <p class="menu-sub" style="margin-bottom:10px;">Welcome <strong>${displayName}</strong> · Career Points: <strong>${careerPts}</strong></p>
         ${
           resumeAssignment
-            ? `<button class="menu-btn success" id="btn-resume">Resume Career: ${resumeAssignment.title} (Over ${resume!.over}.${resume!.ballInOver})</button>`
+            ? `<div style="max-width:350px;margin:0 auto 8px;"><button class="menu-btn success" id="btn-resume" style="margin-top:0;padding:9px 12px;font-size:13.5px;">Resume Career: ${resumeAssignment.title} (Over ${resume!.over}.${resume!.ballInOver})</button></div>`
             : ''
         }
-        <button class="menu-btn" id="btn-qp">Quick Play</button>
-        <button class="menu-btn" id="btn-daily" style="background:linear-gradient(135deg,#b45309,#d97706);">📅 Daily Challenge</button>
-        <button class="menu-btn" id="btn-career">Career Mode</button>
-        <button class="menu-btn" id="btn-mp">Multiplayer</button>
-        <div class="menu-grid">
-          <button class="menu-btn secondary" id="btn-stats">Stats</button>
-          <button class="menu-btn secondary" id="btn-settings">Settings</button>
+        <div class="welcome-actions">
+          <button class="menu-btn success" id="btn-qp">Quick Play</button>
+          <button class="menu-btn" id="btn-mp">Multiplayer</button>
         </div>
-        <button class="menu-btn danger" id="btn-logout">Logout</button>
+        <div style="max-width:350px;margin:8px auto 0;">
+          <button class="menu-btn" id="btn-daily" style="margin-top:0;padding:9px 12px;font-size:13.5px;background:linear-gradient(135deg,#b45309,#d97706);">${CAL_19_SVG} Daily Challenge</button>
+        </div>
+        <div class="welcome-actions" style="margin-top:8px;">
+          <button class="menu-btn" id="btn-career">Career Mode</button>
+          <button class="menu-btn secondary" id="btn-stats">Stats</button>
+        </div>
       </div>
     `;
 
@@ -393,7 +447,8 @@ export class MenuOverlay {
       this.screen = 'settings';
       this.render();
     });
-    document.getElementById('btn-logout')?.addEventListener('click', async () => {
+    document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
+      e.preventDefault();
       await ApiClient.logout();
       this.user = null;
       this.isGuest = true;
@@ -512,7 +567,7 @@ export class MenuOverlay {
 
       this.el.innerHTML = `
         <div class="menu-card">
-          <h2 class="menu-title">📅 Daily Challenge</h2>
+          <h2 class="menu-title">${CAL_19_SVG} Daily Challenge</h2>
           <p class="menu-sub">${ch.dateKey} · <strong>${ch.title}</strong></p>
           <div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.35);text-align:left;font-size:13px;line-height:1.45;margin-bottom:8px;">
             <div style="font-weight:800;color:#fbbf24;margin-bottom:6px;">${ch.description}</div>
