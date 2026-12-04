@@ -157,27 +157,8 @@ export class ReplayVisualizer {
     const blue = new THREE.Color(0x3b82f6);
     this.predicted = predPts.length >= 2 ? this.buildTube(predPts, TUBE_R, () => blue, 0.8) : null;
 
-    // 5. Markers: pitching, impact, and translucent ball at stumps (revealed as the ball passes)
-    this.pitchMarker = null;
-    this.bounceT = 0;
-    if (sim.bouncePos) {
-      const pitchMarker = new THREE.Mesh(
-        new THREE.CylinderGeometry(BALL_RADIUS * 1.6, BALL_RADIUS * 1.6, 0.006, 20),
-        new THREE.MeshBasicMaterial({ color: zoneColor(verdict.pitching) })
-      );
-      pitchMarker.position.set(sim.bouncePos.x, 0.012, sim.bouncePos.z);
-      this.group.add(pitchMarker);
-      this.pitchMarker = pitchMarker;
-      this.bounceT = sim.bounceTime ?? 0;
-    }
-
-    const impactMarker = new THREE.Mesh(
-      new THREE.SphereGeometry(BALL_RADIUS * 1.25, 14, 10),
-      new THREE.MeshBasicMaterial({ color: zoneColor(verdict.impact) })
-    );
-    impactMarker.position.set(sim.impactPos.x, sim.impactPos.y, sim.impactPos.z);
-    this.group.add(impactMarker);
-    this.impactMarker = impactMarker;
+    // 5. Marker: translucent ball at stumps (revealed as the ball passes)
+    this.bounceT = sim.bouncePos ? (sim.bounceTime ?? 0) : 0;
     this.impactT = sim.impactTime;
 
     const stumpsBall = new THREE.Mesh(
@@ -220,8 +201,6 @@ export class ReplayVisualizer {
   // ---------------------------------------------------------------------------
   private actual: TubeInfo | null = null;
   private predicted: TubeInfo | null = null;
-  private pitchMarker: THREE.Mesh | null = null;
-  private impactMarker: THREE.Mesh | null = null;
   private stumpsBall: THREE.Mesh | null = null;
   private lbwCardCanvas: HTMLCanvasElement | null = null;
   private lbwCardTex: THREE.CanvasTexture | null = null;
@@ -289,8 +268,6 @@ export class ReplayVisualizer {
     };
     reveal(this.actual, t <= this.impactT ? ballZ : -1e9);
     reveal(this.predicted, t <= this.impactT ? 1e9 : ballZ);
-    if (this.pitchMarker) this.pitchMarker.visible = t >= this.bounceT;
-    if (this.impactMarker) this.impactMarker.visible = t >= this.impactT;
     if (this.stumpsBall) this.stumpsBall.visible = t >= this.endT - 1e-3;
     this.updateLbwCard(t);
   }
