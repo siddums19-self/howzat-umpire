@@ -382,7 +382,7 @@ export class GameScene {
       if (!this.stumpsHit && this.replayVerdict && !this.replayVerdict.missesBody && slowT >= this.replayVis.endTime - 1e-3 && this.replayVerdict.wickets !== 'missing') {
         this.stumpsHit = true;
         this.stadium.dislodgeStumps(this.currentSim.stumpsPos.x, this.currentSim.stumpsPos.y, this.replayVerdict.wickets === 'umpires_call');
-        if (this.replayVerdict.wickets === 'hitting') this.audio.playStumpsHit();
+        this.audio.playStumpsHit();
       }
       this.players.update(slowT);
       this.cameraCtrl.update(nowMs, true, Math.min(1, (this.phaseElapsed * 0.4) / Math.max(0.1, this.replayVis.endTime)), dt);

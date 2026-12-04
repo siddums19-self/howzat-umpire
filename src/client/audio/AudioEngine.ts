@@ -353,24 +353,56 @@ export class AudioEngine {
     osc.stop(now + 0.52);
   }
 
-  /** Woody clatter of stumps and bails (replay only). */
+  /** Solid hardwood stump-on-stump / bail collision sound (replay only). */
   public playStumpsHit(): void {
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
-    for (let i = 0; i < 3; i++) {
-      const t = now + i * 0.045;
-      const o = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(520 - i * 90, t);
-      o.frequency.exponentialRampToValueAtTime(180, t + 0.08);
-      g.gain.setValueAtTime(0.16, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-      o.connect(g);
-      g.connect(this.sfxGain);
-      o.start(t);
-      o.stop(t + 0.12);
-    }
+
+    const woodKnock = (t: number, baseHz: number, amp: number, decay: number) => {
+      if (!this.ctx || !this.sfxGain) return;
+      // Fixed-pitch hardwood modal partials (ash timber resonance, no synth pitch sweep)
+      const partials = [
+        { ratio: 1.0, weight: 1.0, d: decay },
+        { ratio: 1.58, weight: 0.65, d: decay * 0.78 },
+        { ratio: 2.34, weight: 0.35, d: decay * 0.55 },
+      ];
+      for (const p of partials) {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(baseHz * p.ratio, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(amp * p.weight, t + 0.002);
+        gain.gain.exponentialRampToValueAtTime(0.0008, t + p.d);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + p.d + 0.01);
+      }
+
+      // Ultra-short (8ms) dry wood-contact transient
+      if (this.noiseBuf) {
+        const click = this.ctx.createBufferSource();
+        click.buffer = this.noiseBuf;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'bandpass';
+        hp.frequency.setValueAtTime(baseHz * 2.2, t);
+        hp.Q.value = 1.8;
+        const cg = this.ctx.createGain();
+        cg.gain.setValueAtTime(amp * 0.9, t);
+        cg.gain.exponentialRampToValueAtTime(0.001, t + 0.01);
+        click.connect(hp);
+        hp.connect(cg);
+        cg.connect(this.sfxGain);
+        click.start(t);
+        click.stop(t + 0.015);
+      }
+    };
+
+    // 1. Ball hits stump -> 2. Stump collides with adjacent stump -> 3. Bail clack
+    woodKnock(now, 690, 0.24, 0.055);
+    woodKnock(now + 0.044, 830, 0.20, 0.05);
+    woodKnock(now + 0.098, 1080, 0.13, 0.04);
   }
 
   public playTimerTick(): void {
