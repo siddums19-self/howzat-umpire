@@ -12,6 +12,8 @@ export interface DrsInput {
   decision: UmpireDecision | null;
   verdict: LbwVerdict;
   drsState: DrsState;
+  /** Optional margin cutoff for non-obvious calls (defaults to BALL_DIAMETER). */
+  maxMargin?: number;
 }
 
 export interface DrsOutcome {
@@ -29,12 +31,12 @@ export function createInitialDrsState(): DrsState {
 /**
  * Checks if a delivery is an "obvious" case that a team would never review.
  */
-export function isObviousCase(verdict: LbwVerdict): boolean {
+export function isObviousCase(verdict: LbwVerdict, maxMargin = BALL_DIAMETER): boolean {
   if (verdict.truth === 'UMPIRES_CALL') return false;
   if (verdict.batFirst || verdict.batAfterPad) {
-    return verdict.batFirst && verdict.minMargin >= BALL_DIAMETER;
+    return verdict.batFirst && verdict.minMargin >= maxMargin;
   }
-  return verdict.minMargin >= BALL_DIAMETER;
+  return verdict.minMargin >= maxMargin;
 }
 
 /**
@@ -63,7 +65,7 @@ export function resolveDRS(input: DrsInput): DrsOutcome {
   }
 
   // Never review obvious cases
-  if (isObviousCase(verdict)) {
+  if (isObviousCase(verdict, input.maxMargin ?? BALL_DIAMETER)) {
     return {
       reviewed: false,
       reviewingTeam: null,

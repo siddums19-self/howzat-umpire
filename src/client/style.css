@@ -684,6 +684,7 @@ body,
 }
 
 .life-earned-pop,
+.life-burned-pop,
 .drs-review-pop {
   position: fixed;
   left: 50%;
@@ -705,6 +706,11 @@ body,
 .life-earned-pop {
   background: linear-gradient(135deg, rgba(21, 128, 61, 0.96), rgba(22, 163, 74, 0.94));
   box-shadow: 0 14px 40px rgba(21, 128, 61, 0.55);
+}
+
+.life-burned-pop {
+  background: linear-gradient(135deg, rgba(185, 28, 28, 0.96), rgba(220, 38, 38, 0.94));
+  box-shadow: 0 14px 40px rgba(185, 28, 28, 0.55);
 }
 
 .drs-review-pop {

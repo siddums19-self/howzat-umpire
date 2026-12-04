@@ -531,12 +531,12 @@ function hashSeed(baseSeed, ...parts) {
 function createInitialDrsState() {
   return { battingReviews: 1, fieldingReviews: 1 };
 }
-function isObviousCase(verdict) {
+function isObviousCase(verdict, maxMargin = BALL_DIAMETER) {
   if (verdict.truth === "UMPIRES_CALL") return false;
   if (verdict.batFirst || verdict.batAfterPad) {
-    return verdict.batFirst && verdict.minMargin >= BALL_DIAMETER;
+    return verdict.batFirst && verdict.minMargin >= maxMargin;
   }
-  return verdict.minMargin >= BALL_DIAMETER;
+  return verdict.minMargin >= maxMargin;
 }
 function resolveDRS(input) {
   const { seed, decision, verdict, drsState } = input;
@@ -550,7 +550,7 @@ function resolveDRS(input) {
       nextDrsState
     };
   }
-  if (isObviousCase(verdict)) {
+  if (isObviousCase(verdict, input.maxMargin ?? BALL_DIAMETER)) {
     return {
       reviewed: false,
       reviewingTeam: null,
@@ -1216,7 +1216,8 @@ function generateDelivery(options) {
     format,
     difficulty,
     forcedTarget,
-    callMode = "lbw_only"
+    callMode = "lbw_only",
+    tighterCalls = false
   } = options;
   const rng = mulberry32(seed);
   const legSign = batsmanHand === "right" ? 1 : -1;
@@ -1259,7 +1260,8 @@ function generateDelivery(options) {
     attempt: 0,
     missesBody,
     isWide,
-    wideUmpiresCall
+    wideUmpiresCall,
+    tighterCalls
   });
 }
 function solveForTarget(ctx) {
@@ -1277,7 +1279,8 @@ function solveForTarget(ctx) {
     attempt,
     missesBody,
     isWide,
-    wideUmpiresCall
+    wideUmpiresCall,
+    tighterCalls = false
   } = ctx;
   const rng = mulberry32(hashSeed(seed, attempt + 1));
   let notOutReason = "missing_off";
@@ -1362,8 +1365,8 @@ function solveForTarget(ctx) {
       swingAccel = intoSign * randRange(rng, 2.2, 3.6) * damp;
     }
   }
-  const bailClipUc = realistic && !missesBody && targetTruth === "UMPIRES_CALL" && randBool(rng, 0.35);
-  const bailClipOut = realistic && !missesBody && targetTruth === "OUT" && randBool(rng, 0.22);
+  const bailClipUc = realistic && !missesBody && targetTruth === "UMPIRES_CALL" && randBool(rng, tighterCalls ? 0.42 : 0.35);
+  const bailClipOut = realistic && !missesBody && targetTruth === "OUT" && randBool(rng, tighterCalls ? 0.28 : 0.22);
   if (missesBody) {
     const offSide = randBool(rng, 0.65);
     const baseLine = offSide ? WIDE_OFF_OFFSET : WIDE_LEG_OFFSET;
@@ -1392,19 +1395,19 @@ function solveForTarget(ctx) {
   } else {
     switch (notOutReason) {
       case "missing_off":
-        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? tighterCalls ? 0.055 : 0.09 : 0.14));
         break;
       case "missing_leg":
-        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? tighterCalls ? 0.055 : 0.09 : 0.14));
         break;
       case "missing_high":
         targetStumpsX = randRange(rng, -0.08, 0.08);
         break;
       case "outside_leg_pitch":
-        targetStumpsX = legSign * randRange(rng, 0.08, 0.22);
+        targetStumpsX = legSign * randRange(rng, 0.08, tighterCalls ? 0.15 : 0.22);
         break;
       case "outside_off_impact":
-        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + 0.03, HALF_STUMP_WIDTH + marginPad + 0.15);
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + (tighterCalls ? 0.01 : 0.03), HALF_STUMP_WIDTH + marginPad + (tighterCalls ? 0.08 : 0.15));
         break;
     }
   }

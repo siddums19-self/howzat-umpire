@@ -200,6 +200,7 @@ export function generateDelivery(options: {
   difficulty: Difficulty;
   forcedTarget?: LbwTruth;
   callMode?: CallMode;
+  tighterCalls?: boolean;
 }): GeneratedDelivery {
   const {
     seed,
@@ -212,6 +213,7 @@ export function generateDelivery(options: {
     difficulty,
     forcedTarget,
     callMode = 'lbw_only',
+    tighterCalls = false,
   } = options;
 
   const rng = mulberry32(seed);
@@ -260,6 +262,7 @@ export function generateDelivery(options: {
     missesBody,
     isWide,
     wideUmpiresCall,
+    tighterCalls,
   });
 }
 
@@ -278,6 +281,7 @@ function solveForTarget(ctx: {
   missesBody: boolean;
   isWide: boolean;
   wideUmpiresCall: boolean;
+  tighterCalls?: boolean;
 }): GeneratedDelivery {
   const {
     seed,
@@ -294,6 +298,7 @@ function solveForTarget(ctx: {
     missesBody,
     isWide,
     wideUmpiresCall,
+    tighterCalls = false,
   } = ctx;
 
   const rng = mulberry32(hashSeed(seed, attempt + 1));
@@ -427,8 +432,8 @@ function solveForTarget(ctx: {
     }
   }
 
-  const bailClipUc = realistic && !missesBody && targetTruth === 'UMPIRES_CALL' && randBool(rng, 0.35);
-  const bailClipOut = realistic && !missesBody && targetTruth === 'OUT' && randBool(rng, 0.22);
+  const bailClipUc = realistic && !missesBody && targetTruth === 'UMPIRES_CALL' && randBool(rng, tighterCalls ? 0.42 : 0.35);
+  const bailClipOut = realistic && !missesBody && targetTruth === 'OUT' && randBool(rng, tighterCalls ? 0.28 : 0.22);
 
   if (missesBody) {
     const offSide = randBool(rng, 0.65);
@@ -465,19 +470,19 @@ function solveForTarget(ctx: {
   } else {
     switch (notOutReason) {
       case 'missing_off':
-        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? (tighterCalls ? 0.055 : 0.09) : 0.14));
         break;
       case 'missing_leg':
-        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? 0.09 : 0.14));
+        targetStumpsX = legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad, HALF_STUMP_WIDTH + marginPad + (realistic ? (tighterCalls ? 0.055 : 0.09) : 0.14));
         break;
       case 'missing_high':
         targetStumpsX = randRange(rng, -0.08, 0.08);
         break;
       case 'outside_leg_pitch':
-        targetStumpsX = legSign * randRange(rng, 0.08, 0.22);
+        targetStumpsX = legSign * randRange(rng, 0.08, tighterCalls ? 0.15 : 0.22);
         break;
       case 'outside_off_impact':
-        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + 0.03, HALF_STUMP_WIDTH + marginPad + 0.15);
+        targetStumpsX = -legSign * randRange(rng, HALF_STUMP_WIDTH + marginPad + (tighterCalls ? 0.01 : 0.03), HALF_STUMP_WIDTH + marginPad + (tighterCalls ? 0.08 : 0.15));
         break;
     }
   }

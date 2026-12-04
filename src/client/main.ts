@@ -49,6 +49,7 @@ let streakLives = 0;
 let streakLifeBurned = false;
 let multiplierStreak = 0;
 let showLifeEarnedAnim = false;
+let showLifeBurnedAnim = false;
 let lifeEarnedTimer = 0;
 let streak10Shown = false;
 let showStreak10Popup = false;
@@ -424,6 +425,7 @@ function startMatch(settings: MatchSettings): void {
   streakLifeBurned = false;
   multiplierStreak = 0;
   showLifeEarnedAnim = false;
+  showLifeBurnedAnim = false;
   streak10Shown = false;
   showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
@@ -447,6 +449,7 @@ function startMatch(settings: MatchSettings): void {
 function leaveMatch(): void {
   showScoringPopup = false;
   showLifeEarnedAnim = false;
+  showLifeBurnedAnim = false;
   streak10Shown = false;
   showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
@@ -602,6 +605,7 @@ function bowlNextBall(): void {
     difficulty: matchSettings.difficulty,
     forcedTarget: targetForBall(overPlan, ballInOver, matchSettings.difficulty),
     callMode: matchSettings.callMode ?? 'lbw_only',
+    tighterCalls: Boolean(matchSettings.streakMode && currentStreak >= 10),
   });
   currentParams = generated.params;
   currentStats = computeDeliveryStats(generated.params, generated.simulation);
@@ -695,6 +699,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     decision,
     verdict: currentVerdict,
     drsState,
+    maxMargin: matchSettings.streakMode && currentStreak >= 10 ? 0.05 : undefined,
   });
   drsState = drs.nextDrsState;
   lastDrsOutcome = drs;
@@ -717,7 +722,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       currentStreak++;
       multiplierStreak++;
       earnedPoints = scoreStreakBall(res.points, multiplierStreak);
-      if (currentStreak >= 10 && drs.reviewed && drs.banner === 'Decision stands') {
+      if (currentStreak >= 10 && streakLives < 1 && drs.reviewed && drs.banner === 'Decision stands') {
         streakLives++;
         lifeEarnedThisBall = true;
       }
@@ -832,11 +837,13 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
         renderHud();
       } else {
         uiState = matchCompleted ? 'match_over' : 'result';
-        if (lifeEarnedThisBall && uiState === 'result') {
-          showLifeEarnedAnim = true;
+        if ((lifeEarnedThisBall || lifeBurnedThisBall) && uiState === 'result') {
+          showLifeEarnedAnim = lifeEarnedThisBall;
+          showLifeBurnedAnim = lifeBurnedThisBall;
           window.clearTimeout(lifeEarnedTimer);
           lifeEarnedTimer = window.setTimeout(() => {
             showLifeEarnedAnim = false;
+            showLifeBurnedAnim = false;
             if (streak10Unlocked && uiState === 'result') showStreak10Popup = true;
             if (uiState === 'result') renderHud();
           }, 1300);
@@ -931,7 +938,8 @@ function scoringPopupHtml(): string {
       : 'Quick Play';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>. Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run. <strong>Overturned DRS</strong> ends your streak immediately.</li>`
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful tight DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+       <li><strong>Overturned DRS:</strong> Ends your streak immediately.</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -1051,7 +1059,7 @@ function renderHud(caption = ''): void {
           <div style="font-size:19px;font-weight:900;margin-bottom:6px;text-align:center;color:#b45309;">🔥 Streak 10 Reached!</div>
           <p style="font-size:13px;margin:0 0 8px 0;opacity:0.9;">From the next ball, <strong>DRS Lives</strong> are active:</p>
           <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
-            <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong>.</li>
+            <li>Each successful tight DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time).</li>
             <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
             <li><strong>Overturned DRS</strong> ends your streak immediately without using lives.</li>
           </ul>
@@ -1191,7 +1199,7 @@ function renderHud(caption = ''): void {
   } else if (mpActive && uiState === 'result') {
     bottomHtml = `<div class="bottom-actions"><button id="btn-mp-next" class="btn btn-primary" ${mpWaitingOthers ? 'disabled' : ''}>${mpNextLabel()}</button></div>`;
   } else if (!mpActive && (uiState === 'ready' || uiState === 'result')) {
-    if (!showLifeEarnedAnim && !showStreak10Popup) {
+    if (!showLifeEarnedAnim && !showLifeBurnedAnim && !showStreak10Popup) {
       const label = uiState === 'ready' ? (upcomingOver() ? 'Start over' : 'Bowl') : 'Next';
       bottomHtml = `<div class="bottom-actions">${viewOverBtn}<button id="btn-bowl" class="btn btn-primary">${label}</button></div>`;
     }
@@ -1293,6 +1301,7 @@ function renderHud(caption = ''): void {
     </div>
     ${uiState === 'drs_intro' && lastDrsOutcome ? `<div class="drs-review-pop">${lastDrsOutcome.reviewingTeam === 'batting' ? '📺 BATTER REVIEWS!' : '📺 BOWLER REVIEWS!'}</div>` : ''}
     ${showLifeEarnedAnim ? '<div class="life-earned-pop">❤️ +1 LIFE EARNED!</div>' : ''}
+    ${showLifeBurnedAnim ? '<div class="life-burned-pop">💔 LIFE BURNT!</div>' : ''}
     <div class="hud-bottom">${bottomHtml}</div>
   `;
 
