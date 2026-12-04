@@ -390,6 +390,7 @@ export class GameScene {
       if (this.phaseElapsed >= this.replayDuration) {
         this.phase = 'result';
         this.holdReplayView = true;
+        this.stadium.resetStumps();
         this.initResultOrbit();
         const cb = this.onReplayComplete;
         this.onReplayComplete = undefined;

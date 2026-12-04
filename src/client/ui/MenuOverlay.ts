@@ -961,11 +961,14 @@ export class MenuOverlay {
         if (this.screen === 'multiplayer') this.render();
       } else if (t === 'random_match_found') {
         const skew = typeof msg.serverNow === 'number' ? msg.serverNow - Date.now() : 0;
+        const withBots = Boolean(msg.withBots);
         this.mpRandomStartAt = typeof msg.startAt === 'number' ? msg.startAt - skew : Date.now() + 5000;
         const updateStatus = () => {
           if (!this.mpRandomStartAt) return;
           const rem = Math.max(0, Math.ceil((this.mpRandomStartAt - Date.now()) / 1000));
-          this.mpQueueStatus = `Match found! Match will start in ${rem}s...`;
+          this.mpQueueStatus = withBots
+            ? `No players found — starting with bots in ${rem}s...`
+            : `Match found! Match will start in ${rem}s...`;
           const el = document.getElementById('mp-queue-status');
           if (el) el.textContent = this.mpQueueStatus;
           else if (this.screen === 'multiplayer') this.render();

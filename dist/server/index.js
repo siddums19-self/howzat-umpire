@@ -2066,7 +2066,8 @@ var MultiplayerServer = class {
       overCursor: 0,
       overDone: false
     }));
-    if (players.length === 1) {
+    const withBots = players.length === 1;
+    if (withBots) {
       const botNames = ["Umpire-A", "Umpire-B", "Umpire-C", "Umpire-D", "Umpire-E"];
       for (let i = 0; i < 5; i++) {
         players.push({
@@ -2110,6 +2111,7 @@ var MultiplayerServer = class {
     this.broadcast(room, {
       type: "random_match_found",
       code: room.code,
+      withBots,
       players: this.toSummary(room.players),
       settings: room.settings,
       startAt: room.autoStartAt,
