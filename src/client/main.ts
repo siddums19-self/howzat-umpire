@@ -14,7 +14,7 @@ import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
 import { ApiClient, getClientId } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
-import { AppSettings, CAL_19_SVG, MenuOverlay, MpLobbyInfo } from './ui/MenuOverlay';
+import { ACTIVE_STREAK_KEY, AppSettings, CAL_19_SVG, computeStreakSaveSig, MenuOverlay, MIN_RESUME_STREAK, MpLobbyInfo } from './ui/MenuOverlay';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hud = document.getElementById('hud') as HTMLDivElement;
@@ -58,6 +58,7 @@ let showLifeEarnedAnim = false;
 let showLifeBurnedAnim = false;
 let lifeEarnedTimer = 0;
 let streak10Shown = false;
+let streakResumedOnce = false;
 let showStreak10Popup = false;
 let streakSubmitted = false;
 let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
@@ -210,7 +211,33 @@ const menu = new MenuOverlay(
       mpActive = false;
       activeCareerAssignment = null;
       activeDailyChallenge = null;
+      localStorage.removeItem(ACTIVE_STREAK_KEY);
       startMatch(settings);
+    },
+    onResumeStreak: (s) => {
+      audio.unlock();
+      mpActive = false;
+      activeCareerAssignment = null;
+      activeDailyChallenge = null;
+      localStorage.removeItem(ACTIVE_STREAK_KEY);
+      const freshSeed = hashSeed(s.seed, (Date.now() & 0xffff) + 1);
+      startMatch(s.settings, freshSeed);
+      streakResumedOnce = true;
+      currentOver = s.over;
+      ballInOver = s.ballInOver;
+      totalPoints = s.points;
+      correctCount = s.correct;
+      ballsJudged = s.ballsJudged;
+      legalBallsJudged = s.legalBallsJudged;
+      currentStreak = s.currentStreak;
+      multiplierStreak = s.multiplierStreak;
+      streakLives = s.streakLives;
+      streakLifeBurned = s.streakLifeBurned;
+      streak10Shown = s.streak10Shown;
+      drsState = { ...s.drsState };
+      showScoringPopup = false;
+      uiState = 'ready';
+      renderHud();
     },
     onStartDailyChallenge: (challenge, playerName) => {
       audio.unlock();
@@ -467,6 +494,7 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   showLifeEarnedAnim = false;
   showLifeBurnedAnim = false;
   streak10Shown = false;
+  streakResumedOnce = false;
   showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
   streakSubmitted = false;
@@ -489,10 +517,12 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
 function leaveMatch(): void {
   activeDailyChallenge = null;
   dailyCompleted = false;
+  localStorage.removeItem(ACTIVE_STREAK_KEY);
   showScoringPopup = false;
   showLifeEarnedAnim = false;
   showLifeBurnedAnim = false;
   streak10Shown = false;
+  streakResumedOnce = false;
   showStreak10Popup = false;
   window.clearTimeout(lifeEarnedTimer);
   window.clearInterval(mpLobbyTimer);
@@ -861,6 +891,36 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
           ballsJudged,
           isGuest: !menu.getUser(),
         });
+      }
+    }
+  }
+  if (!activeDailyChallenge && !mpActive && matchSettings.streakMode) {
+    if (matchCompleted) {
+      localStorage.removeItem(ACTIVE_STREAK_KEY);
+    } else if (!streakResumedOnce && currentStreak >= MIN_RESUME_STREAK) {
+      try {
+        const payload = {
+          settings: matchSettings,
+          seed: matchSeed,
+          over: currentOver,
+          ballInOver,
+          points: totalPoints,
+          correct: correctCount,
+          ballsJudged,
+          legalBallsJudged,
+          currentStreak,
+          multiplierStreak,
+          streakLives,
+          streakLifeBurned,
+          streak10Shown,
+          drsState,
+        };
+        localStorage.setItem(
+          ACTIVE_STREAK_KEY,
+          JSON.stringify({ ...payload, sig: computeStreakSaveSig(payload) })
+        );
+      } catch {
+        // ignore storage quota errors
       }
     }
   }

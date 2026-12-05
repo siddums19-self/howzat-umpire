@@ -136,6 +136,7 @@ export class GameScene {
 
   public applyQuality(cfg: QualityConfig): void {
     const dpr = Math.min(window.devicePixelRatio || 1, cfg.dprCap);
+    const shadowsChanged = this.renderer.shadowMap.enabled !== cfg.shadowsEnabled;
     this.renderer.setPixelRatio(dpr);
     this.renderer.shadowMap.enabled = cfg.shadowsEnabled;
     this.renderer.shadowMap.type = cfg.tier === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
@@ -149,12 +150,14 @@ export class GameScene {
       cfg.tier === 'high'
     );
     this.players?.setShadowQuality(cfg.shadowsEnabled);
-    // shader variants changed (shadow on/off): make materials recompile
-    this.scene.traverse((o) => {
-      const m = (o as THREE.Mesh).material;
-      if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
-      else if (m) (m as THREE.Material).needsUpdate = true;
-    });
+    // Only recompile shaders when shadow-map state actually toggles on/off
+    if (shadowsChanged) {
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (Array.isArray(m)) m.forEach((x) => (x.needsUpdate = true));
+        else if (m) (m as THREE.Material).needsUpdate = true;
+      });
+    }
     this.handleResize();
   }
 

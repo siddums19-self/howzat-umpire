@@ -66,8 +66,53 @@ export interface MpLobbyInfo {
   autoStartAt: number | null;
 }
 
+export const ACTIVE_STREAK_KEY = 'howzat_active_streak';
+export const MIN_RESUME_STREAK = 5;
+
+export interface ActiveStreakSave {
+  settings: MatchSettings;
+  seed: number;
+  over: number;
+  ballInOver: number;
+  points: number;
+  correct: number;
+  ballsJudged: number;
+  legalBallsJudged: number;
+  currentStreak: number;
+  multiplierStreak: number;
+  streakLives: number;
+  streakLifeBurned: boolean;
+  streak10Shown: boolean;
+  drsState: { battingReviews: number; fieldingReviews: number };
+  sig?: number;
+}
+
+export function computeStreakSaveSig(s: Omit<ActiveStreakSave, 'sig'>): number {
+  const raw = `${s.seed}|${s.currentStreak}|${s.points}|${s.ballsJudged}|${s.streakLives}|${s.streakLifeBurned ? 1 : 0}|howzat_s1`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function loadActiveStreakSave(): ActiveStreakSave | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_STREAK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveStreakSave;
+    if (!parsed || typeof parsed.currentStreak !== 'number' || parsed.currentStreak < MIN_RESUME_STREAK) return null;
+    if (typeof parsed.sig !== 'number' || parsed.sig !== computeStreakSaveSig(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export interface MenuCallbacks {
   onStartQuickPlay: (settings: MatchSettings) => void;
+  onResumeStreak?: (save: ActiveStreakSave) => void;
   onStartDailyChallenge: (challenge: DailyChallengeSpec, playerName: string) => void;
   onStartCareerMatch: (assignment: CareerAssignment, resume: boolean) => void;
   onEnterMultiplayerLobby: (client: MultiplayerClient, lobby: MpLobbyInfo) => void;
@@ -298,6 +343,10 @@ export class MenuOverlay {
   }
 
   private renderHome(): void {
+    const streakSave = loadActiveStreakSave();
+    const resumeStreakHtml = streakSave
+      ? `<div style="max-width:350px;margin:0 auto 8px;"><button class="menu-btn success" id="btn-resume-streak" style="margin-top:0;padding:9px 12px;font-size:13.5px;">🔥 Resume Streak (Streak: ${streakSave.currentStreak} · ${streakSave.points} pts)</button></div>`
+      : '';
     if (!this.user) {
       this.el.innerHTML = `
         <div class="menu-card">
@@ -315,6 +364,7 @@ export class MenuOverlay {
               <span class="welcome-hero-sig">— Siddu</span>
             </div>
           </div>
+          ${resumeStreakHtml}
           <div class="welcome-actions">
             <button class="menu-btn success" id="btn-qp">Quick Play</button>
             <button class="menu-btn" id="btn-mp">Multiplayer</button>
@@ -330,6 +380,12 @@ export class MenuOverlay {
           </div>
         </div>
       `;
+      document.getElementById('btn-resume-streak')?.addEventListener('click', () => {
+        if (streakSave) {
+          this.hide();
+          this.callbacks.onResumeStreak?.(streakSave);
+        }
+      });
       document.getElementById('btn-settings')?.addEventListener('click', () => {
         this.screen = 'settings';
         this.render();
@@ -392,6 +448,7 @@ export class MenuOverlay {
           </div>
         </div>
         <p class="menu-sub" style="margin-bottom:10px;">Welcome <strong>${displayName}</strong> · Career Points: <strong>${careerPts}</strong></p>
+        ${resumeStreakHtml}
         ${
           resumeAssignment
             ? `<div style="max-width:350px;margin:0 auto 8px;"><button class="menu-btn success" id="btn-resume" style="margin-top:0;padding:9px 12px;font-size:13.5px;">Resume Career: ${resumeAssignment.title} (Over ${resume!.over}.${resume!.ballInOver})</button></div>`
@@ -411,6 +468,12 @@ export class MenuOverlay {
       </div>
     `;
 
+    document.getElementById('btn-resume-streak')?.addEventListener('click', () => {
+      if (streakSave) {
+        this.hide();
+        this.callbacks.onResumeStreak?.(streakSave);
+      }
+    });
     document.getElementById('btn-resume')?.addEventListener('click', () => {
       if (resumeAssignment) {
         this.hide();
