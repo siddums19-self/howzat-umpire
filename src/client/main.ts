@@ -220,8 +220,7 @@ const menu = new MenuOverlay(
       activeCareerAssignment = null;
       activeDailyChallenge = null;
       localStorage.removeItem(ACTIVE_STREAK_KEY);
-      const freshSeed = hashSeed(s.seed, (Date.now() & 0xffff) + 1);
-      startMatch(s.settings, freshSeed);
+      startMatch(s.settings, s.seed);
       streakResumedOnce = true;
       currentOver = s.over;
       ballInOver = s.ballInOver;

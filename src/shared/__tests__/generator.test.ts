@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateDelivery, planOver, targetForBall } from '../generator';
+import { BOWLER_POOL, generateDelivery, planOver, targetForBall } from '../generator';
 import { hashSeed } from '../prng';
 
 describe('Outcome-first Delivery Generator (Section 4 & 17)', () => {
@@ -114,5 +114,26 @@ describe('Outcome-first Delivery Generator (Section 4 & 17)', () => {
     const rate = switches / n;
     expect(rate).toBeGreaterThan(0.18);
     expect(rate).toBeLessThan(0.32);
+  });
+
+  it('dusty pitch spinners never bounce near the bowler and respect non-Day-4/5 turn cap', () => {
+    const spinners = BOWLER_POOL.filter((b) => b.isSpinner);
+    for (let i = 0; i < 120; i++) {
+      const d = generateDelivery({
+        seed: hashSeed(54321, i),
+        bowler: spinners[i % spinners.length],
+        bowlingSide: i % 2 === 0 ? 'over' : 'around',
+        batsmanHand: i % 3 === 0 ? 'left' : 'right',
+        conditions: 'night',
+        pitch: 'dusty',
+        format: 'limited',
+        difficulty: 'realistic',
+        callMode: 'lbw_wides',
+      });
+      if (d.simulation.bouncePos) {
+        expect(d.simulation.bouncePos.z).toBeLessThanOrEqual(6.5);
+      }
+      expect(Math.abs(d.params.spinDeviation)).toBeLessThanOrEqual(2.35 + 1e-6);
+    }
   });
 });

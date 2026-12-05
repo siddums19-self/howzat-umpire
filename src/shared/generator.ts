@@ -104,7 +104,7 @@ function getPitchPhysics(
         restitution: randRange(rng, 0.42, 0.5) - (randBool(rng, 0.12) ? 0.08 : 0),
         paceRetention: randRange(rng, 0.78, 0.86),
         seamMax: isSpinner ? 0.25 : 0.6,
-        spinMult: 1.55,
+        spinMult: 1.35,
       };
       break;
     case 'bouncy':
@@ -446,7 +446,8 @@ function solveForTarget(ctx: {
   if (testDay && testDay >= 4) {
     driftAccel *= testDay === 5 ? 1.15 : 1.08;
   }
-  spinDeviation = Math.max(-2.75, Math.min(2.75, spinDeviation * variation.turnMult * damp));
+  const maxTurn = testDay !== undefined && testDay >= 4 ? 2.75 : 2.35;
+  spinDeviation = Math.max(-maxTurn, Math.min(maxTurn, spinDeviation * variation.turnMult * damp));
   driftAccel = Math.max(-0.22, Math.min(0.22, driftAccel * variation.driftMult * damp));
   const ageSeamMult = ballAge === 'new' ? 1.15 : ballAge === 'old' ? 0.72 : 1.0;
   let seamDeviation = bowler.isSpinner
@@ -676,8 +677,15 @@ function solveForTarget(ctx: {
         // Keep full toss airborne past the pad
         vy += 0.8;
       } else {
-        // Bounced: to lower stumpsPos.y, bounce closer to stumps -> vy less negative (+errY decreases vy, -errY increases vy)
-        vy -= errY * 1.4;
+        const maxAllowedBounceZ = bowler.isSpinner ? 5.6 : 9.6;
+        if (sim.bouncePos.z > maxAllowedBounceZ) {
+          // Never let height adjustment pull the bounce point back near the bowler
+          vy += Math.min(0.8, (sim.bouncePos.z - targetBounceZ) * 0.22);
+        } else {
+          // Bounced: to lower stumpsPos.y, bounce closer to stumps -> vy less negative
+          const deltaVy = Math.max(-0.55, Math.min(0.55, errY * 1.1));
+          vy -= deltaVy;
+        }
       }
     } else {
       // Full toss: gently adjust without overshooting into a bounce
@@ -742,8 +750,12 @@ function solveForTarget(ctx: {
       wideLineX,
     };
   } else {
-    // If the achieved verdict doesn't match targetTruth (or a full toss bounced), retry cleanly
-    if ((verdict.truth !== targetTruth || (isFullToss && sim.bouncePos !== null)) && attempt < 12) {
+    const tooShortBounce =
+      !isFullToss &&
+      sim.bouncePos !== null &&
+      sim.bouncePos.z > (bowler.isSpinner ? 6.0 : 10.2);
+    // If the achieved verdict doesn't match targetTruth (or a full toss bounced / ball bounced near bowler), retry cleanly
+    if ((verdict.truth !== targetTruth || (isFullToss && sim.bouncePos !== null) || tooShortBounce) && attempt < 12) {
       return solveForTarget({ ...ctx, attempt: attempt + 1 });
     }
     verdict = {
