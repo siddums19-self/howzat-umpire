@@ -1155,7 +1155,8 @@ function scoringPopupHtml(): string {
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
        <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
-       <li><strong>Overturned DRS:</strong> Ends your streak immediately.</li>`
+       <li><strong>Overturned DRS:</strong> Ends your streak immediately.</li>
+       <li><strong>Crash Recovery:</strong> Streaks of <strong>${MIN_RESUME_STREAK}+</strong> can be resumed <strong>once</strong> per run from the Home screen if your browser reloads.</li>`
     : '';
   const mpLine = mpActive
     ? `<li><strong>Multiplayer Over Limit:</strong> <strong>60s per over</strong> (+10s per wide) — unfinished balls are forfeited (0 pts). Wait only after each over!</li>`
@@ -1712,4 +1713,34 @@ void NativeBridge.init({
     scene.setPaused(false);
     audio.resume();
   },
+});
+
+function showRuntimeErrorBanner(msg: string): void {
+  if (document.getElementById('runtime-err-banner')) return;
+  const wrap = document.createElement('div');
+  wrap.id = 'runtime-err-banner';
+  wrap.style.cssText =
+    'position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.82);display:flex;align-items:center;justify-content:center;padding:18px;';
+  wrap.innerHTML = `
+    <div class="result-card" style="max-width:340px;text-align:center;">
+      <div style="font-size:18px;font-weight:900;color:#b91c1c;margin-bottom:6px;">Something went wrong</div>
+      <div style="font-size:13px;opacity:0.85;margin-bottom:12px;">${msg || 'An unexpected error occurred.'}</div>
+      <div style="display:flex;gap:8px;justify-content:center;">
+        <button id="btn-err-continue" class="btn btn-primary" style="background:#475569;padding:8px 14px;font-size:13px;">Continue</button>
+        <button id="btn-err-reload" class="btn btn-primary" style="padding:8px 14px;font-size:13px;">Reload</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  document.getElementById('btn-err-continue')?.addEventListener('click', () => wrap.remove());
+  document.getElementById('btn-err-reload')?.addEventListener('click', () => location.reload());
+}
+
+window.addEventListener('error', (e) => {
+  showRuntimeErrorBanner(e.message);
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  const reason = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'Unexpected promise error');
+  showRuntimeErrorBanner(reason);
 });

@@ -43,6 +43,13 @@ export function getIstDateKey(now: Date = new Date()): string {
   return new Date(istMs).toISOString().slice(0, 10);
 }
 
+/** Returns the previous calendar date key (YYYY-MM-DD) before `dateKey`. */
+export function prevIstDateKey(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d - 1));
+  return utc.toISOString().slice(0, 10);
+}
+
 /** Formats an ISO timestamp as `h:mm AM/PM` in IST. */
 export function formatIstTime(iso: string): string {
   const d = new Date(iso);

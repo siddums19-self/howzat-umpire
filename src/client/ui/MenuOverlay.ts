@@ -18,7 +18,7 @@ import { QualitySetting } from '../engine/QualityManager';
 import { ApiClient, AuthUser, getClientId, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
-import { DailyChallengeSpec, formatIstTime, getDailyChallenge } from '@shared/dailyChallenge';
+import { DailyChallengeSpec, formatIstTime, getDailyChallenge, prevIstDateKey } from '@shared/dailyChallenge';
 
 export const CAL_19_SVG = `<svg class="cal-19-svg" viewBox="0 0 24 24" aria-hidden="true">
   <defs>
@@ -628,10 +628,21 @@ export class MenuOverlay {
           <button class="menu-btn success" id="btn-start-daily">Start Challenge</button>
         `;
 
+      let dailyStreak = 0;
+      let cursor = done ? ch.dateKey : prevIstDateKey(ch.dateKey);
+      while (dailyStreak < 365 && localStorage.getItem(`howzat_daily_done_${cursor}`) === '1') {
+        dailyStreak++;
+        cursor = prevIstDateKey(cursor);
+      }
+      const dailyStreakText =
+        dailyStreak > 0
+          ? ` &nbsp;·&nbsp; <span style="color:#fbbf24;font-weight:800;">🔥 ${dailyStreak}-Day Streak</span>`
+          : '';
+
       this.el.innerHTML = `
         <div class="menu-card">
           <h2 class="menu-title">${CAL_19_SVG} Daily Challenge</h2>
-          <p class="menu-sub">${ch.dateKey} · <strong>${ch.title}</strong></p>
+          <p class="menu-sub">${ch.dateKey} · <strong>${ch.title}</strong>${dailyStreakText}</p>
           <div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(251,191,36,0.35);text-align:left;font-size:13px;line-height:1.45;margin-bottom:8px;">
             <div style="font-weight:800;color:#fbbf24;margin-bottom:6px;">${ch.description}</div>
             <ul style="margin:0 0 0 16px;padding:0;font-size:12px;opacity:0.9;line-height:1.5;">
