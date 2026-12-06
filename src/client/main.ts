@@ -45,6 +45,13 @@ let dailySubmitted = false;
 let totalPoints = 0;
 let pendingReplayPoints = 0;
 let pendingReplayCorrect: boolean | null = null;
+let pendingHudSnapshot: {
+  drsLeft: number;
+  lives: number;
+  lifeBurned: boolean;
+  fastCorrect: number;
+  legalBalls: number;
+} | null = null;
 let ballsJudged = 0;
 let legalBallsJudged = 0;
 let repeatBallForWide = false;
@@ -213,6 +220,7 @@ const menu = new MenuOverlay(
       activeCareerAssignment = null;
       activeDailyChallenge = null;
       localStorage.removeItem(ACTIVE_STREAK_KEY);
+  pendingHudSnapshot = null;
       startMatch(settings);
     },
     onResumeStreak: (s) => {
@@ -221,6 +229,7 @@ const menu = new MenuOverlay(
       activeCareerAssignment = null;
       activeDailyChallenge = null;
       localStorage.removeItem(ACTIVE_STREAK_KEY);
+  pendingHudSnapshot = null;
       startMatch(s.settings, s.seed);
       streakResumedOnce = true;
       currentOver = s.over;
@@ -483,6 +492,7 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   currentOver = 1;
   ballInOver = 0;
   totalPoints = 0;
+  pendingHudSnapshot = null;
   ballsJudged = 0;
   legalBallsJudged = 0;
   repeatBallForWide = false;
@@ -520,6 +530,7 @@ function leaveMatch(): void {
   activeDailyChallenge = null;
   dailyCompleted = false;
   localStorage.removeItem(ACTIVE_STREAK_KEY);
+  pendingHudSnapshot = null;
   showScoringPopup = false;
   showLifeEarnedAnim = false;
   showLifeBurnedAnim = false;
@@ -783,6 +794,13 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     return;
   }
   const elapsed = Math.min(limit, Math.max(0, rawElapsed));
+  pendingHudSnapshot = {
+    drsLeft: Math.min(drsState.battingReviews, drsState.fieldingReviews),
+    lives: streakLives,
+    lifeBurned: streakLifeBurned,
+    fastCorrect: fastCorrectCount,
+    legalBalls: legalBallsJudged,
+  };
 
   const skipOver2EarlyDrs =
     matchSettings.streakMode &&
@@ -914,6 +932,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   if (!activeDailyChallenge && !mpActive && matchSettings.streakMode) {
     if (matchCompleted) {
       localStorage.removeItem(ACTIVE_STREAK_KEY);
+  pendingHudSnapshot = null;
     } else if (!streakResumedOnce && currentStreak >= MIN_RESUME_STREAK) {
       try {
         const payload = {
@@ -1018,6 +1037,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     scene.startReplay(currentVerdict!, () => {
       pendingReplayPoints = 0;
       pendingReplayCorrect = null;
+      pendingHudSnapshot = null;
       audio.playResultStinger(res.correct);
       if (mpActive) {
         uiState = 'result';
@@ -1203,14 +1223,19 @@ function scoringPopupHtml(): string {
 
 function renderHud(caption = ''): void {
   const hidePending = uiState === 'drs_intro' || uiState === 'replay';
+  const snap = hidePending ? pendingHudSnapshot : null;
   const shownPoints = hidePending ? totalPoints - pendingReplayPoints : totalPoints;
   const shownJudged = hidePending && pendingReplayCorrect !== null ? Math.max(0, ballsJudged - 1) : ballsJudged;
   const shownCorrect = hidePending && pendingReplayCorrect === true ? Math.max(0, correctCount - 1) : correctCount;
   const shownStreak = hidePending && pendingReplayCorrect === true ? Math.max(0, currentStreak - 1) : currentStreak;
+  const shownDrsLeft = snap ? snap.drsLeft : Math.min(drsState.battingReviews, drsState.fieldingReviews);
+  const shownLives = snap ? snap.lives : streakLives;
+  const shownLifeBurned = snap ? snap.lifeBurned : streakLifeBurned;
+  const shownFastCorrect = snap ? snap.fastCorrect : fastCorrectCount;
   scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? activeDecisionLimit() : null, lastSpeedKmh);
   const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
   const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
-  const ballsRemaining = Math.max(0, totalBalls - legalBallsJudged);
+  const ballsRemaining = Math.max(0, totalBalls - (snap ? snap.legalBalls : legalBallsJudged));
   const bowlerText = currentParams
     ? `${currentParams.bowler.name}, ${bowlerTypeLabel(currentParams.bowler)}, ${currentParams.bowlingSide} the wicket`
     : 'Ready at the crease';
@@ -1544,8 +1569,8 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${streakLives}</span>` : ''}${streakLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? fastCorrectCount : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${streakLives}</span>${streakLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}${speedText}</div>
-        <div style="font-size:12px;opacity:0.8;">${bowlerText} | <span style="white-space:nowrap;">DRS:&nbsp;${Math.min(drsState.battingReviews, drsState.fieldingReviews)}/1</span></div>
+        <div><span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>` : ''}${shownLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? shownFastCorrect : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>${shownLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}${speedText}</div>
+        <div style="font-size:12px;opacity:0.8;">${bowlerText} | <span style="white-space:nowrap;">DRS:&nbsp;${shownDrsLeft}/1</span></div>
         ${camButtons}
       </div>
       <div class="hud-top-right">
