@@ -142,6 +142,7 @@ export const ApiClient = {
     callMode: string;
     pitch: string;
     isGuest: boolean;
+    lives_burnt?: number;
   }) =>
     req<{ ok: boolean }>('/api/stats/streak', {
       method: 'POST',

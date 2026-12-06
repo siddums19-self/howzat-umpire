@@ -55,6 +55,7 @@ export interface StreakEntry {
   callMode: string;
   pitch: string;
   isGuest: boolean;
+  lives_burnt?: number;
   createdAt: string;
 }
 

@@ -92,12 +92,13 @@ statsRouter.post('/ball', requireAuth, async (req: AuthedRequest, res) => {
 
 statsRouter.post('/streak', async (req, res) => {
   try {
-    const { name, streak, points, callMode, pitch, isGuest } = req.body ?? {};
+    const { name, streak, points, callMode, pitch, isGuest, lives_burnt } = req.body ?? {};
     const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
     const auth = token ? verifyToken(token) : null;
     const cleanName = (auth?.name?.trim() || String(name ?? '').trim() || auth?.email.split('@')[0] || 'Umpire').slice(0, 24);
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
+    const cleanLivesBurnt = Math.max(0, Math.floor(Number(lives_burnt ?? 0)));
     const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
     const cleanPitch = validPitches.has(String(pitch)) ? String(pitch) : 'flat';
     if (cleanStreak <= 0) {
@@ -112,10 +113,12 @@ statsRouter.post('/streak', async (req, res) => {
       callMode: callMode === 'lbw_wides' ? 'lbw_wides' : 'lbw_only',
       pitch: cleanPitch,
       isGuest: Boolean(isGuest),
+      lives_burnt: cleanLivesBurnt,
       createdAt: new Date().toISOString(),
     };
     await getDb().saveStreakEntry(entry);
-    res.json({ ok: true, entry });
+    const { lives_burnt: _omit, ...publicEntry } = entry;
+    res.json({ ok: true, entry: publicEntry });
   } catch (err) {
     console.error('[Stats] POST /streak error:', err);
     res.status(500).json({ error: 'Failed to save streak' });
@@ -130,7 +133,8 @@ statsRouter.get('/leaderboard', async (req, res) => {
     const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : 'green';
     const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1;
     const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
-    const entries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    const rawEntries = await getDb().getTopStreaks(sinceIso, 10, pitch);
+    const entries = rawEntries.map(({ lives_burnt: _omit, ...rest }) => rest);
     res.json({ period, pitch, entries });
   } catch (err) {
     console.error('[Stats] GET /leaderboard error:', err);

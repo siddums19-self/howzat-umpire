@@ -53,6 +53,7 @@ let fastCorrectCount = 0;
 let currentStreak = 0;
 let streakLives = 0;
 let streakLifeBurned = false;
+let livesBurntCount = 0;
 let multiplierStreak = 0;
 let showLifeEarnedAnim = false;
 let showLifeBurnedAnim = false;
@@ -232,6 +233,7 @@ const menu = new MenuOverlay(
       multiplierStreak = s.multiplierStreak;
       streakLives = s.streakLives;
       streakLifeBurned = s.streakLifeBurned;
+      livesBurntCount = s.livesBurntCount ?? (s.streakLifeBurned ? 1 : 0);
       streak10Shown = s.streak10Shown;
       drsState = { ...s.drsState };
       showScoringPopup = false;
@@ -489,6 +491,7 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   currentStreak = 0;
   streakLives = 0;
   streakLifeBurned = false;
+  livesBurntCount = 0;
   multiplierStreak = 0;
   showLifeEarnedAnim = false;
   showLifeBurnedAnim = false;
@@ -842,6 +845,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     if (streakLives > 0 && !drs.overturned) {
       streakLives--;
       streakLifeBurned = true;
+      livesBurntCount++;
       multiplierStreak = 0;
       lifeBurnedThisBall = true;
       earnedPoints = -10;
@@ -925,6 +929,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
           multiplierStreak,
           streakLives,
           streakLifeBurned,
+          livesBurntCount,
           streak10Shown,
           drsState,
         };
@@ -1643,6 +1648,7 @@ function renderHud(caption = ''): void {
         callMode: matchSettings.callMode ?? 'lbw_only',
         pitch: matchSettings.pitch,
         isGuest: !menu.getUser(),
+        lives_burnt: livesBurntCount,
       });
     } catch {
       // ignore offline

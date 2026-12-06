@@ -82,6 +82,7 @@ export interface ActiveStreakSave {
   multiplierStreak: number;
   streakLives: number;
   streakLifeBurned: boolean;
+  livesBurntCount?: number;
   streak10Shown: boolean;
   drsState: { battingReviews: number; fieldingReviews: number };
   sig?: number;
