@@ -781,13 +781,27 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   }
   const elapsed = Math.min(limit, Math.max(0, rawElapsed));
 
-  const drs = resolveDRS({
-    seed: currentParams.seed,
-    decision,
-    verdict: currentVerdict,
-    drsState,
-    maxMargin: matchSettings.streakMode && streakLives > 0 ? 0.05 : undefined,
-  });
+  const skipOver2EarlyDrs =
+    matchSettings.streakMode &&
+    !activeDailyChallenge?.drsLivesEnabled &&
+    currentOver === 2 &&
+    ballInOver <= 3 &&
+    currentStreak < 10;
+  const drs = skipOver2EarlyDrs
+    ? {
+        reviewed: false,
+        reviewingTeam: null,
+        banner: null,
+        overturned: false,
+        nextDrsState: drsState,
+      }
+    : resolveDRS({
+        seed: currentParams.seed,
+        decision,
+        verdict: currentVerdict,
+        drsState,
+        maxMargin: matchSettings.streakMode && streakLives > 0 ? 0.05 : undefined,
+      });
   drsState = drs.nextDrsState;
   lastDrsOutcome = drs;
 
@@ -1097,7 +1111,12 @@ function overIntroHtml(): string {
 }
 
 function overBallText(): string {
-  return `${Math.max(0, currentOver - 1)}.${Math.max(0, Math.min(6, ballInOver))}`;
+  const hidePending = uiState === 'drs_intro' || uiState === 'replay';
+  const completedLegal =
+    hidePending && !repeatBallForWide ? Math.max(0, legalBallsJudged - 1) : legalBallsJudged;
+  const oversDone = Math.floor(completedLegal / 6);
+  const ballsDone = completedLegal % 6;
+  return `${oversDone}.${ballsDone}`;
 }
 
 function scoringPopupHtml(): string {
