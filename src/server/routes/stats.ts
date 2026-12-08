@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Request, Router } from 'express';
 import { getIstDateKey } from '@shared/dailyChallenge';
 import { AuthedRequest, COOKIE_NAME, requireAuth, verifyToken } from '../auth';
-import { getDb } from '../db';
+import { getDb, isEntryOwnedBy } from '../db';
 
 export const statsRouter = Router();
 
@@ -150,19 +150,26 @@ statsRouter.get('/leaderboard', async (req, res) => {
         : 'daily';
     const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
     const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : 'green';
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+    const auth = token ? verifyToken(token) : null;
     const ownerKey = resolveOwnerKey(req, req.query.clientId);
+    const legacyName = auth ? (auth.name?.trim() || auth.email.split('@')[0]) : undefined;
     const result =
       period === 'all'
-        ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey)
+        ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey, legacyName)
         : await getDb().getTopStreaksWithSelf(
             new Date(
               Date.now() - (period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1) * 86_400_000
             ).toISOString(),
             10,
             pitch,
-            ownerKey
+            ownerKey,
+            legacyName
           );
-    const entries = result.entries.map(toPublicStreakEntry);
+    const entries = result.entries.map((entry) => ({
+      ...toPublicStreakEntry(entry),
+      isMine: isEntryOwnedBy(entry, ownerKey, legacyName),
+    }));
     const myBest = result.myBest
       ? { rank: result.myBest.rank, entry: toPublicStreakEntry(result.myBest.entry) }
       : null;

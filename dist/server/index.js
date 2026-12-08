@@ -51,9 +51,16 @@ function sortTopStreaks(entries, limit) {
 function isBetterStreak(a, b) {
   return a.streak !== b.streak ? a.streak > b.streak : a.points > b.points;
 }
-function findMyBestInSorted(sorted, ownerKey) {
-  if (!ownerKey) return null;
-  const idx = sorted.findIndex((e) => e.ownerKey === ownerKey);
+function isEntryOwnedBy(e, ownerKey, legacyName) {
+  if (ownerKey && e.ownerKey === ownerKey) return true;
+  if (!e.ownerKey && !e.isGuest && legacyName) {
+    return e.name.trim().toLowerCase() === legacyName.trim().toLowerCase();
+  }
+  return false;
+}
+function findMyBestInSorted(sorted, ownerKey, legacyName) {
+  if (!ownerKey && !legacyName) return null;
+  const idx = sorted.findIndex((e) => isEntryOwnedBy(e, ownerKey, legacyName));
   return idx >= 0 ? { rank: idx + 1, entry: sorted[idx] } : null;
 }
 var InMemoryDb = class {
@@ -106,19 +113,19 @@ var InMemoryDb = class {
       limit
     );
   }
-  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey) {
+  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey, legacyName) {
     const sorted = sortTopStreaks(
       this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)),
       this.streaks.length || limit
     );
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
-  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey) {
+  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey, legacyName) {
     const sorted = sortTopStreaks(
       this.streaks.filter((e) => !pitch || pitch === "all" || e.pitch === pitch),
       this.streaks.length || limit
     );
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
   async saveDailyEntry(entry) {
     const exists = this.dailies.some((e) => e.dateKey === entry.dateKey && e.clientId === entry.clientId);
@@ -169,6 +176,7 @@ var FirestoreDb = class _FirestoreDb {
   }
   allTimeCache = /* @__PURE__ */ new Map();
   playerBestCache = /* @__PURE__ */ new Map();
+  allTimeRankCache = /* @__PURE__ */ new Map();
   static ALL_TIME_CACHE_TTL_MS = 5 * 60 * 1e3;
   static ALL_TIME_LIMIT = 10;
   qualifiesForTop10(entries, candidate) {
@@ -247,20 +255,34 @@ var FirestoreDb = class _FirestoreDb {
     this.allTimeCache.set(pitchKey, { entries: top, fetchedAt: Date.now() });
     return top.slice(0, limit);
   }
-  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey) {
+  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey, legacyName) {
     const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
     const filtered = snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch);
     const sorted = sortTopStreaks(filtered, Math.max(limit, filtered.length));
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
-  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey) {
+  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey, legacyName) {
     const entries = await this.getAllTimeTopStreaks(limit, pitch);
-    if (!ownerKey) return { entries, myBest: null };
-    const inTop = findMyBestInSorted(entries, ownerKey);
+    if (!ownerKey && !legacyName) return { entries, myBest: null };
+    const inTop = findMyBestInSorted(entries, ownerKey, legacyName);
     if (inTop) return { entries, myBest: inTop };
+    if (!ownerKey) return { entries, myBest: null };
     const byPitch = await this.getPlayerBestMap(ownerKey);
     const best = byPitch[pitch];
-    return { entries, myBest: best ? { rank: null, entry: best } : null };
+    if (!best) return { entries, myBest: null };
+    const rankKey = `${pitch}:${best.streak}:${best.points}`;
+    const cachedRank = this.allTimeRankCache.get(rankKey);
+    if (cachedRank && Date.now() - cachedRank.fetchedAt < _FirestoreDb.ALL_TIME_CACHE_TTL_MS) {
+      return { entries, myBest: { rank: cachedRank.rank, entry: best } };
+    }
+    try {
+      const higherSnap = await this.fs.collection("streaks").where("pitch", "==", pitch).where("streak", ">", best.streak).count().get();
+      const rank = Math.max(entries.length + 1, higherSnap.data().count + 1);
+      this.allTimeRankCache.set(rankKey, { rank, fetchedAt: Date.now() });
+      return { entries, myBest: { rank, entry: best } };
+    } catch {
+      return { entries, myBest: { rank: null, entry: best } };
+    }
   }
   async saveDailyEntry(entry) {
     const docId = `${entry.dateKey}_${entry.clientId}`;
@@ -667,16 +689,23 @@ statsRouter.get("/leaderboard", async (req, res) => {
     const period = rawPeriod === "monthly" || rawPeriod === "weekly" || rawPeriod === "all" ? rawPeriod : "daily";
     const validPitches = /* @__PURE__ */ new Set(["green", "dusty", "bouncy", "flat"]);
     const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : "green";
+    const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+    const auth = token ? verifyToken(token) : null;
     const ownerKey = resolveOwnerKey(req, req.query.clientId);
-    const result = period === "all" ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey) : await getDb().getTopStreaksWithSelf(
+    const legacyName = auth ? auth.name?.trim() || auth.email.split("@")[0] : void 0;
+    const result = period === "all" ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey, legacyName) : await getDb().getTopStreaksWithSelf(
       new Date(
         Date.now() - (period === "monthly" ? 30 : period === "weekly" ? 7 : 1) * 864e5
       ).toISOString(),
       10,
       pitch,
-      ownerKey
+      ownerKey,
+      legacyName
     );
-    const entries = result.entries.map(toPublicStreakEntry);
+    const entries = result.entries.map((entry) => ({
+      ...toPublicStreakEntry(entry),
+      isMine: isEntryOwnedBy(entry, ownerKey, legacyName)
+    }));
     const myBest = result.myBest ? { rank: result.myBest.rank, entry: toPublicStreakEntry(result.myBest.entry) } : null;
     res.json({ period, pitch, entries, myBest });
   } catch (err) {

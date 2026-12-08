@@ -12,7 +12,7 @@ import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
-import { ApiClient, dailyDoneInfoKey, dailyDoneKey, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, MyBestStreakInfo } from './net/ApiClient';
+import { ApiClient, dailyDoneInfoKey, dailyDoneKey, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, MyBestStreakInfo, StreakLeaderboardEntry } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
 import { ACTIVE_STREAK_KEY, AppSettings, CAL_19_SVG, computeStreakSaveSig, MenuOverlay, MIN_RESUME_STREAK, MpLobbyInfo } from './ui/MenuOverlay';
 import { generateShareCardBlob } from './ui/ShareCard';
@@ -72,8 +72,7 @@ let showStreak10Popup = false;
 let streakSubmitted = false;
 let streakPeriod: LeaderboardPeriod = 'daily';
 let streakLbPitch: PitchType = 'green';
-type StreakRow = { id: string; name: string; streak: number; points: number; pitch: string; isGuest: boolean; lives_burnt?: number; createdAt: string };
-let streakEntries: StreakRow[] = [];
+let streakEntries: StreakLeaderboardEntry[] = [];
 let streakMyBest: MyBestStreakInfo | null = null;
 let lastSavedStreakId: string | null = null;
 let streakLoading = false;
@@ -1445,8 +1444,18 @@ function renderHud(caption = ''): void {
               ? (() => {
                   const isAllTime = streakPeriod === 'all';
                   const cols = isAllTime ? '24px 1fr 40px 44px 36px 34px' : '28px 1fr 54px 54px';
+                  const savedIdx = lastSavedStreakId
+                    ? streakEntries.findIndex((e) => e.id === lastSavedStreakId)
+                    : -1;
+                  const effectiveMyBest: MyBestStreakInfo | null =
+                    savedIdx >= 0 &&
+                    (!streakMyBest ||
+                      streakMyBest.rank === null ||
+                      streakEntries[savedIdx].streak >= streakMyBest.entry.streak)
+                      ? { rank: savedIdx + 1, entry: streakEntries[savedIdx] }
+                      : streakMyBest;
                   return `${tabsHtml}<div style="margin-top:6px;text-align:left;max-height:170px;overflow:auto;font-size:12px;">
-                  <div style="display:grid;grid-template-columns:${cols};gap:4px;font-size:11px;font-weight:800;opacity:0.65;padding:2px 0;">
+                  <div style="display:grid;grid-template-columns:${cols};gap:4px;font-size:11px;font-weight:800;opacity:0.65;padding:3px 4px;">
                     <span>#</span><span>Name</span><span style="text-align:right;">${isAllTime ? 'Strk' : 'Streak'}</span><span style="text-align:right;">${isAllTime ? 'Pts' : 'Points'}</span>${isAllTime ? '<span style="text-align:right;">Lives</span><span style="text-align:right;">Days</span>' : ''}
                   </div>
                   ${streakEntries
@@ -1454,8 +1463,8 @@ function renderHud(caption = ''): void {
                       (e, i) => {
                         const isMine = Boolean(lastSavedStreakId && e.id === lastSavedStreakId);
                         const rowStyle = isMine
-                          ? 'background:rgba(250,204,21,0.34);border:1px solid #eab308;border-radius:6px;padding:3px 6px;margin:2px 0;'
-                          : 'padding:3px 0;border-bottom:1px solid rgba(15,23,42,0.08);';
+                          ? 'background:rgba(250,204,21,0.34);box-shadow:inset 0 0 0 1px #eab308;border-radius:6px;padding:3px 4px;'
+                          : 'padding:3px 4px;border-bottom:1px solid rgba(15,23,42,0.08);';
                         return `<div style="display:grid;grid-template-columns:${cols};gap:4px;align-items:center;${rowStyle}">
                           <span>#${i + 1}</span>
                           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
@@ -1466,7 +1475,7 @@ function renderHud(caption = ''): void {
                       }
                     )
                     .join('')}
-                  ${formatMyBestHtml(streakMyBest, streakPeriod, streakLbPitch)}
+                  ${formatMyBestHtml(effectiveMyBest, streakPeriod, streakLbPitch)}
                 </div>`;
                 })()
               : `${tabsHtml}<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakLbPitch}-pitch streaks for ${streakPeriod === 'all' ? 'all time' : streakPeriod} yet.</div>`;

@@ -101,6 +101,7 @@ export interface StreakLeaderboardEntry {
   callMode: string;
   pitch: string;
   isGuest: boolean;
+  isMine?: boolean;
   lives_burnt?: number;
   createdAt: string;
 }

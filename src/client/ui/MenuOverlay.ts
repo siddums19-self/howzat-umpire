@@ -1385,14 +1385,18 @@ export class MenuOverlay {
           </div>
           ${data.entries
             .map(
-              (e, i) =>
-                `<div class="stat-box" style="display:grid;grid-template-columns:${cols};gap:${gap};align-items:center;margin-bottom:4px;padding:6px 8px;">
+              (e, i) => {
+                const mineStyle = e.isMine
+                  ? 'background:rgba(250,204,21,0.28);border-color:#eab308;'
+                  : '';
+                return `<div class="stat-box" style="display:grid;grid-template-columns:${cols};gap:${gap};align-items:center;margin-bottom:4px;padding:6px 8px;${mineStyle}">
                   <span>#${i + 1}</span>
                   <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
                   <span style="text-align:right;">${e.streak}</span>
                   <span style="text-align:right;">${e.points}</span>
                   ${isAllTime ? `<span style="text-align:right;opacity:0.85;">${e.lives_burnt ?? '-'}</span><span style="text-align:right;opacity:0.85;">${daysAgoFromIso(e.createdAt)}</span>` : ''}
-                </div>`
+                </div>`;
+              }
             )
             .join('')}
           ${formatMyBestHtml(data.myBest ?? null, period, pitch)}

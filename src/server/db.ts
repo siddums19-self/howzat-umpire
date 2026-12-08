@@ -93,12 +93,14 @@ export interface DbAdapter {
     sinceIso: string,
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }>;
   getAllTimeTopStreaksWithSelf(
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }>;
   saveDailyEntry(entry: DailyEntry): Promise<boolean>;
   getDailyEntries(dateKey: string, limit: number): Promise<DailyEntry[]>;
@@ -114,9 +116,21 @@ function isBetterStreak(a: StreakEntry, b: StreakEntry): boolean {
   return a.streak !== b.streak ? a.streak > b.streak : a.points > b.points;
 }
 
-function findMyBestInSorted(sorted: StreakEntry[], ownerKey?: string): MyBestStreak | null {
-  if (!ownerKey) return null;
-  const idx = sorted.findIndex((e) => e.ownerKey === ownerKey);
+export function isEntryOwnedBy(e: StreakEntry, ownerKey?: string, legacyName?: string): boolean {
+  if (ownerKey && e.ownerKey === ownerKey) return true;
+  if (!e.ownerKey && !e.isGuest && legacyName) {
+    return e.name.trim().toLowerCase() === legacyName.trim().toLowerCase();
+  }
+  return false;
+}
+
+function findMyBestInSorted(
+  sorted: StreakEntry[],
+  ownerKey?: string,
+  legacyName?: string
+): MyBestStreak | null {
+  if (!ownerKey && !legacyName) return null;
+  const idx = sorted.findIndex((e) => isEntryOwnedBy(e, ownerKey, legacyName));
   return idx >= 0 ? { rank: idx + 1, entry: sorted[idx] } : null;
 }
 
@@ -186,25 +200,27 @@ class InMemoryDb implements DbAdapter {
     sinceIso: string,
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }> {
     const sorted = sortTopStreaks(
       this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === 'all' || e.pitch === pitch)),
       this.streaks.length || limit
     );
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
 
   async getAllTimeTopStreaksWithSelf(
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }> {
     const sorted = sortTopStreaks(
       this.streaks.filter((e) => !pitch || pitch === 'all' || e.pitch === pitch),
       this.streaks.length || limit
     );
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
 
   async saveDailyEntry(entry: DailyEntry): Promise<boolean> {
@@ -275,6 +291,7 @@ class FirestoreDb implements DbAdapter {
 
   private allTimeCache = new Map<string, { entries: StreakEntry[]; fetchedAt: number }>();
   private playerBestCache = new Map<string, Record<string, StreakEntry>>();
+  private allTimeRankCache = new Map<string, { rank: number; fetchedAt: number }>();
   private static readonly ALL_TIME_CACHE_TTL_MS = 5 * 60 * 1000;
   private static readonly ALL_TIME_LIMIT = 10;
 
@@ -379,7 +396,8 @@ class FirestoreDb implements DbAdapter {
     sinceIso: string,
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }> {
     const snap = await this.fs
       .collection('streaks')
@@ -389,21 +407,44 @@ class FirestoreDb implements DbAdapter {
       .map((d) => d.data() as StreakEntry)
       .filter((e) => !pitch || pitch === 'all' || e.pitch === pitch);
     const sorted = sortTopStreaks(filtered, Math.max(limit, filtered.length));
-    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey, legacyName) };
   }
 
   async getAllTimeTopStreaksWithSelf(
     limit: number,
     pitch: string,
-    ownerKey?: string
+    ownerKey?: string,
+    legacyName?: string
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }> {
     const entries = await this.getAllTimeTopStreaks(limit, pitch);
-    if (!ownerKey) return { entries, myBest: null };
-    const inTop = findMyBestInSorted(entries, ownerKey);
+    if (!ownerKey && !legacyName) return { entries, myBest: null };
+    const inTop = findMyBestInSorted(entries, ownerKey, legacyName);
     if (inTop) return { entries, myBest: inTop };
+    if (!ownerKey) return { entries, myBest: null };
     const byPitch = await this.getPlayerBestMap(ownerKey);
     const best = byPitch[pitch];
-    return { entries, myBest: best ? { rank: null, entry: best } : null };
+    if (!best) return { entries, myBest: null };
+
+    const rankKey = `${pitch}:${best.streak}:${best.points}`;
+    const cachedRank = this.allTimeRankCache.get(rankKey);
+    if (cachedRank && Date.now() - cachedRank.fetchedAt < FirestoreDb.ALL_TIME_CACHE_TTL_MS) {
+      return { entries, myBest: { rank: cachedRank.rank, entry: best } };
+    }
+
+    try {
+      const higherSnap = await this.fs
+        .collection('streaks')
+        .where('pitch', '==', pitch)
+        .where('streak', '>', best.streak)
+        .count()
+        .get();
+      const rank = Math.max(entries.length + 1, higherSnap.data().count + 1);
+      this.allTimeRankCache.set(rankKey, { rank, fetchedAt: Date.now() });
+      return { entries, myBest: { rank, entry: best } };
+    } catch {
+      // Fallback gracefully if composite index (pitch, streak) is not yet created.
+      return { entries, myBest: { rank: null, entry: best } };
+    }
   }
 
   async saveDailyEntry(entry: DailyEntry): Promise<boolean> {
