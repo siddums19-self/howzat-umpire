@@ -12,9 +12,10 @@ import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
-import { ApiClient, getClientId } from './net/ApiClient';
+import { ApiClient, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, MyBestStreakInfo } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
 import { ACTIVE_STREAK_KEY, AppSettings, CAL_19_SVG, computeStreakSaveSig, MenuOverlay, MIN_RESUME_STREAK, MpLobbyInfo } from './ui/MenuOverlay';
+import { generateShareCardBlob } from './ui/ShareCard';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const hud = document.getElementById('hud') as HTMLDivElement;
@@ -69,10 +70,13 @@ let streak10Shown = false;
 let streakResumedOnce = false;
 let showStreak10Popup = false;
 let streakSubmitted = false;
-let streakPeriod: 'daily' | 'weekly' | 'monthly' = 'daily';
+let streakPeriod: LeaderboardPeriod = 'daily';
 let streakLbPitch: PitchType = 'green';
-type StreakRow = { id: string; name: string; streak: number; points: number; pitch: string; isGuest: boolean };
+type StreakRow = { id: string; name: string; streak: number; points: number; pitch: string; isGuest: boolean; lives_burnt?: number; createdAt: string };
 let streakEntries: StreakRow[] = [];
+let streakMyBest: MyBestStreakInfo | null = null;
+let lastSavedStreakId: string | null = null;
+let matchBallOutcomes: boolean[] = [];
 let streakLoading = false;
 let showScoringPopup = false;
 let hideResultCard = false;
@@ -513,6 +517,9 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   streakPeriod = 'daily';
   streakLbPitch = settings.pitch;
   streakEntries = [];
+  streakMyBest = null;
+  lastSavedStreakId = null;
+  matchBallOutcomes = [];
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
@@ -838,6 +845,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   let lifeEarnedThisBall = false;
   let lifeBurnedThisBall = false;
   let streak10Unlocked = false;
+  matchBallOutcomes.push(res.correct);
   if (res.correct) {
     correctCount++;
     if (elapsed <= FAST_DECISION_THRESHOLD) {
@@ -1105,7 +1113,7 @@ function upcomingOver(): { over: number; plan: OverPlan } | null {
 }
 
 async function loadStreakLeaderboard(
-  period: 'daily' | 'weekly' | 'monthly' = streakPeriod,
+  period: LeaderboardPeriod = streakPeriod,
   pitch: PitchType = streakLbPitch
 ): Promise<void> {
   streakPeriod = period;
@@ -1115,11 +1123,36 @@ async function loadStreakLeaderboard(
   try {
     const res = await ApiClient.getStreakLeaderboard(period, pitch);
     streakEntries = res.entries;
+    streakMyBest = res.myBest ?? null;
   } catch {
     streakEntries = [];
+    streakMyBest = null;
   }
   streakLoading = false;
   renderHud();
+}
+
+function buildShareResultText(): string {
+  const shownBalls = matchBallOutcomes.length > 18 ? matchBallOutcomes.slice(-12) : matchBallOutcomes;
+  const rows: string[] = [];
+  for (let i = 0; i < shownBalls.length; i += 6) {
+    rows.push(
+      shownBalls
+        .slice(i, i + 6)
+        .map((ok) => (ok ? '🟩' : '🟥'))
+        .join('')
+    );
+  }
+  const ballNote = matchBallOutcomes.length > 18 ? ` (last 12 of ${matchBallOutcomes.length})` : '';
+  const grid = rows.length > 0 ? `\n${rows.join('\n')}${ballNote}` : '';
+  const acc = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
+
+  if (activeDailyChallenge) {
+    const status = dailyCompleted ? '🎉 Completed' : '❌ Failed';
+    return `🏏 Howzat Daily (${activeDailyChallenge.dateKey})\n${status} · ${correctCount}/${ballsJudged} (${acc}%) · ${totalPoints} pts${grid}`;
+  }
+  const pitchLabel = matchSettings.pitch.charAt(0).toUpperCase() + matchSettings.pitch.slice(1);
+  return `🏏 Howzat Streak (${pitchLabel} Pitch)\n🔥 Streak: ${currentStreak} · ${totalPoints} pts${grid}`;
 }
 
 function overIntroHtml(): string {
@@ -1376,6 +1409,7 @@ function renderHud(caption = ''): void {
             <div>Progress: <strong>${curVal}/${activeDailyChallenge.goalValue}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
             <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
             ${failReason}
+            <div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>
           </div>
         `;
       } else if (matchSettings.streakMode) {
@@ -1403,6 +1437,7 @@ function renderHud(caption = ''): void {
               <button class="lb-seg-btn ${streakPeriod === 'daily' ? 'active' : ''}" data-sp="daily">Daily</button>
               <button class="lb-seg-btn ${streakPeriod === 'weekly' ? 'active' : ''}" data-sp="weekly">Weekly</button>
               <button class="lb-seg-btn ${streakPeriod === 'monthly' ? 'active' : ''}" data-sp="monthly">Monthly</button>
+              <button class="lb-seg-btn ${streakPeriod === 'all' ? 'active' : ''}" data-sp="all">All Time</button>
             </div>
             <div class="pitch-chips">
               ${(['green', 'dusty', 'bouncy', 'flat'] as PitchType[])
@@ -1419,23 +1454,34 @@ function renderHud(caption = ''): void {
           : streakLoading
             ? `<div style="font-size:12px;opacity:0.7;margin-top:8px;">Loading Top 10...</div>`
             : streakEntries.length > 0
-              ? `${tabsHtml}<div style="margin-top:6px;text-align:left;max-height:170px;overflow:auto;font-size:12px;">
-                  <div style="display:grid;grid-template-columns:28px 1fr 54px 54px;gap:4px;font-size:11px;font-weight:800;opacity:0.65;padding:2px 0;">
-                    <span>#</span><span>Name</span><span style="text-align:right;">Streak</span><span style="text-align:right;">Points</span>
+              ? (() => {
+                  const isAllTime = streakPeriod === 'all';
+                  const cols = isAllTime ? '24px 1fr 40px 44px 36px 34px' : '28px 1fr 54px 54px';
+                  return `${tabsHtml}<div style="margin-top:6px;text-align:left;max-height:170px;overflow:auto;font-size:12px;">
+                  <div style="display:grid;grid-template-columns:${cols};gap:4px;font-size:11px;font-weight:800;opacity:0.65;padding:2px 0;">
+                    <span>#</span><span>Name</span><span style="text-align:right;">${isAllTime ? 'Strk' : 'Streak'}</span><span style="text-align:right;">${isAllTime ? 'Pts' : 'Points'}</span>${isAllTime ? '<span style="text-align:right;">Lives</span><span style="text-align:right;">Days</span>' : ''}
                   </div>
                   ${streakEntries
                     .map(
-                      (e, i) =>
-                        `<div style="display:grid;grid-template-columns:28px 1fr 54px 54px;gap:4px;padding:3px 0;border-bottom:1px solid rgba(15,23,42,0.08);">
+                      (e, i) => {
+                        const isMine = Boolean(lastSavedStreakId && e.id === lastSavedStreakId);
+                        const rowStyle = isMine
+                          ? 'background:rgba(250,204,21,0.34);border:1px solid #eab308;border-radius:6px;padding:3px 6px;margin:2px 0;'
+                          : 'padding:3px 0;border-bottom:1px solid rgba(15,23,42,0.08);';
+                        return `<div style="display:grid;grid-template-columns:${cols};gap:4px;align-items:center;${rowStyle}">
                           <span>#${i + 1}</span>
                           <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
                           <span style="text-align:right;">${e.streak}</span>
                           <span style="text-align:right;">${e.points}</span>
-                        </div>`
+                          ${isAllTime ? `<span style="text-align:right;opacity:0.85;">${e.lives_burnt ?? '-'}</span><span style="text-align:right;opacity:0.85;">${daysAgoFromIso(e.createdAt)}</span>` : ''}
+                        </div>`;
+                      }
                     )
                     .join('')}
-                </div>`
-              : `${tabsHtml}<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakLbPitch}-pitch streaks for ${streakPeriod} yet.</div>`;
+                  ${formatMyBestHtml(streakMyBest, streakPeriod, streakLbPitch)}
+                </div>`;
+                })()
+              : `${tabsHtml}<div style="font-size:12px;opacity:0.7;margin-top:6px;">No ${streakLbPitch}-pitch streaks for ${streakPeriod === 'all' ? 'all time' : streakPeriod} yet.</div>`;
         const reasonHtml = currentVerdict
           ? `<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-top:5px;">Last ball: ${currentVerdict.reason}</div>${movementHtml()}`
           : '';
@@ -1443,6 +1489,7 @@ function renderHud(caption = ''): void {
           <div class="result-card" style="min-width:290px;">
             <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
             <div>Best Streak: <strong>${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
+            <div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>
             ${reasonHtml}
             ${formHtml}
             ${lbHtml}
@@ -1669,7 +1716,7 @@ function renderHud(caption = ''): void {
     localStorage.setItem('howzat_player_name', name);
     streakSubmitted = true;
     try {
-      await ApiClient.submitStreak({
+      const saved = await ApiClient.submitStreak({
         name,
         streak: currentStreak,
         points: totalPoints,
@@ -1678,14 +1725,87 @@ function renderHud(caption = ''): void {
         isGuest: !menu.getUser(),
         lives_burnt: livesBurntCount,
       });
+      lastSavedStreakId = saved.entry?.id ?? null;
     } catch {
       // ignore offline
     }
     void loadStreakLeaderboard(streakPeriod, matchSettings.pitch);
   });
+  document.getElementById('btn-share-result')?.addEventListener('click', async () => {
+    audio.playUiClick();
+    const btn = document.getElementById('btn-share-result');
+    const text = buildShareResultText();
+    const inputName = (document.getElementById('streak-name-input') as HTMLInputElement | null)?.value?.trim();
+    const playerName =
+      inputName ||
+      menu.getUser()?.name ||
+      menu.getUser()?.email.split('@')[0] ||
+      localStorage.getItem('howzat_player_name') ||
+      'Umpire';
+    const dateLabel =
+      activeDailyChallenge?.dateKey ??
+      new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const blob = await generateShareCardBlob({
+      mode: activeDailyChallenge ? 'daily' : 'streak',
+      playerName,
+      dateLabel,
+      dateKey: activeDailyChallenge?.dateKey,
+      dailyCompleted,
+      pitch: activeDailyChallenge?.pitch ?? matchSettings.pitch,
+      streak: currentStreak,
+      points: totalPoints,
+      correctCount,
+      ballsJudged,
+      livesBurnt: livesBurntCount,
+      ballOutcomes: matchBallOutcomes,
+    });
+
+    if (blob) {
+      const file = new File([blob], 'howzat-result.png', { type: 'image/png' });
+      const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+      if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        try {
+          await nav.share({ files: [file], title: 'Howzat Umpire Result', text });
+          if (btn) {
+            btn.textContent = '✅ Shared!';
+            window.setTimeout(() => {
+              if (btn.isConnected) btn.textContent = '📤 Share Result';
+            }, 2000);
+          }
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+        }
+      }
+
+      // Desktop / fallback: download PNG image and also copy text summary.
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'howzat-result.png';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      // ignore clipboard errors
+    }
+    if (btn) {
+      btn.textContent = blob ? '✅ Image Saved!' : '✅ Copied!';
+      window.setTimeout(() => {
+        if (btn.isConnected) btn.textContent = '📤 Share Result';
+      }, 2000);
+    }
+  });
   document.querySelectorAll('[data-sp]').forEach((el) => {
     el.addEventListener('click', () => {
-      void loadStreakLeaderboard(el.getAttribute('data-sp') as 'daily' | 'weekly' | 'monthly', streakLbPitch);
+      void loadStreakLeaderboard(el.getAttribute('data-sp') as LeaderboardPeriod, streakLbPitch);
     });
   });
   document.querySelectorAll('[data-sp-pitch]').forEach((el) => {

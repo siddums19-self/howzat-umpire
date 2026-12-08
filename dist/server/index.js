@@ -45,6 +45,17 @@ function createEmptyStats() {
     byCondition: {}
   };
 }
+function sortTopStreaks(entries, limit) {
+  return [...entries].sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+}
+function isBetterStreak(a, b) {
+  return a.streak !== b.streak ? a.streak > b.streak : a.points > b.points;
+}
+function findMyBestInSorted(sorted, ownerKey) {
+  if (!ownerKey) return null;
+  const idx = sorted.findIndex((e) => e.ownerKey === ownerKey);
+  return idx >= 0 ? { rank: idx + 1, entry: sorted[idx] } : null;
+}
 var InMemoryDb = class {
   users = /* @__PURE__ */ new Map();
   careers = /* @__PURE__ */ new Map();
@@ -84,7 +95,30 @@ var InMemoryDb = class {
     this.streaks.push(entry);
   }
   async getTopStreaks(sinceIso, limit, pitch) {
-    return this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+    return sortTopStreaks(
+      this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)),
+      limit
+    );
+  }
+  async getAllTimeTopStreaks(limit, pitch) {
+    return sortTopStreaks(
+      this.streaks.filter((e) => !pitch || pitch === "all" || e.pitch === pitch),
+      limit
+    );
+  }
+  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey) {
+    const sorted = sortTopStreaks(
+      this.streaks.filter((e) => e.createdAt >= sinceIso && (!pitch || pitch === "all" || e.pitch === pitch)),
+      this.streaks.length || limit
+    );
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+  }
+  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey) {
+    const sorted = sortTopStreaks(
+      this.streaks.filter((e) => !pitch || pitch === "all" || e.pitch === pitch),
+      this.streaks.length || limit
+    );
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
   }
   async saveDailyEntry(entry) {
     const exists = this.dailies.some((e) => e.dateKey === entry.dateKey && e.clientId === entry.clientId);
@@ -96,7 +130,7 @@ var InMemoryDb = class {
     return this.dailies.filter((e) => e.dateKey === dateKey).sort((a, b) => a.completedAt.localeCompare(b.completedAt)).slice(0, limit);
   }
 };
-var FirestoreDb = class {
+var FirestoreDb = class _FirestoreDb {
   fs;
   constructor(fs) {
     this.fs = fs;
@@ -133,12 +167,100 @@ var FirestoreDb = class {
   async saveMatchRecord(matchId, data) {
     await this.fs.collection("matches").doc(matchId).set(data);
   }
+  allTimeCache = /* @__PURE__ */ new Map();
+  playerBestCache = /* @__PURE__ */ new Map();
+  static ALL_TIME_CACHE_TTL_MS = 5 * 60 * 1e3;
+  static ALL_TIME_LIMIT = 10;
+  qualifiesForTop10(entries, candidate) {
+    if (entries.length < _FirestoreDb.ALL_TIME_LIMIT) return true;
+    const last = entries[entries.length - 1];
+    return isBetterStreak(candidate, last);
+  }
+  async getPlayerBestMap(ownerKey) {
+    const cached = this.playerBestCache.get(ownerKey);
+    if (cached) return cached;
+    const doc = await this.fs.collection("player_bests").doc(ownerKey).get();
+    const byPitch = doc.exists ? doc.data()?.byPitch ?? {} : {};
+    this.playerBestCache.set(ownerKey, byPitch);
+    return byPitch;
+  }
   async saveStreakEntry(entry) {
     await this.fs.collection("streaks").doc(entry.id).set(entry);
+    const pitchKey = entry.pitch || "green";
+    if (entry.ownerKey) {
+      const byPitch = await this.getPlayerBestMap(entry.ownerKey);
+      const prev = byPitch[pitchKey];
+      if (!prev || isBetterStreak(entry, prev)) {
+        const nextMap = { ...byPitch, [pitchKey]: entry };
+        this.playerBestCache.set(entry.ownerKey, nextMap);
+        await this.fs.collection("player_bests").doc(entry.ownerKey).set({ byPitch: nextMap }, { merge: true });
+      }
+    }
+    const cached = this.allTimeCache.get(pitchKey);
+    if (cached && Date.now() - cached.fetchedAt < _FirestoreDb.ALL_TIME_CACHE_TTL_MS && !this.qualifiesForTop10(cached.entries, entry)) {
+      return;
+    }
+    const summaryRef = this.fs.collection("leaderboards").doc(`all_time_${pitchKey}`);
+    await this.fs.runTransaction(async (tx) => {
+      const doc = await tx.get(summaryRef);
+      if (!doc.exists) {
+        return;
+      }
+      const existing = (doc.data()?.entries ?? []).filter(
+        (e) => e.id !== entry.id
+      );
+      if (!this.qualifiesForTop10(existing, entry)) {
+        this.allTimeCache.set(pitchKey, { entries: existing, fetchedAt: Date.now() });
+        return;
+      }
+      const next = sortTopStreaks([...existing, entry], _FirestoreDb.ALL_TIME_LIMIT);
+      tx.set(summaryRef, { entries: next, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      this.allTimeCache.set(pitchKey, { entries: next, fetchedAt: Date.now() });
+    });
   }
   async getTopStreaks(sinceIso, limit, pitch) {
     const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
-    return snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch).sort((a, b) => b.streak !== a.streak ? b.streak - a.streak : b.points - a.points).slice(0, limit);
+    return sortTopStreaks(
+      snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch),
+      limit
+    );
+  }
+  async getAllTimeTopStreaks(limit, pitch) {
+    const pitchKey = !pitch || pitch === "all" ? "green" : pitch;
+    const cached = this.allTimeCache.get(pitchKey);
+    if (cached && Date.now() - cached.fetchedAt < _FirestoreDb.ALL_TIME_CACHE_TTL_MS) {
+      return cached.entries.slice(0, limit);
+    }
+    const summaryRef = this.fs.collection("leaderboards").doc(`all_time_${pitchKey}`);
+    const doc = await summaryRef.get();
+    if (doc.exists) {
+      const entries = doc.data()?.entries ?? [];
+      this.allTimeCache.set(pitchKey, { entries, fetchedAt: Date.now() });
+      return entries.slice(0, limit);
+    }
+    const snap = await this.fs.collection("streaks").where("pitch", "==", pitchKey).get();
+    const top = sortTopStreaks(
+      snap.docs.map((d) => d.data()),
+      _FirestoreDb.ALL_TIME_LIMIT
+    );
+    await summaryRef.set({ entries: top, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+    this.allTimeCache.set(pitchKey, { entries: top, fetchedAt: Date.now() });
+    return top.slice(0, limit);
+  }
+  async getTopStreaksWithSelf(sinceIso, limit, pitch, ownerKey) {
+    const snap = await this.fs.collection("streaks").where("createdAt", ">=", sinceIso).get();
+    const filtered = snap.docs.map((d) => d.data()).filter((e) => !pitch || pitch === "all" || e.pitch === pitch);
+    const sorted = sortTopStreaks(filtered, Math.max(limit, filtered.length));
+    return { entries: sorted.slice(0, limit), myBest: findMyBestInSorted(sorted, ownerKey) };
+  }
+  async getAllTimeTopStreaksWithSelf(limit, pitch, ownerKey) {
+    const entries = await this.getAllTimeTopStreaks(limit, pitch);
+    if (!ownerKey) return { entries, myBest: null };
+    const inTop = findMyBestInSorted(entries, ownerKey);
+    if (inTop) return { entries, myBest: inTop };
+    const byPitch = await this.getPlayerBestMap(ownerKey);
+    const best = byPitch[pitch];
+    return { entries, myBest: best ? { rank: null, entry: best } : null };
   }
   async saveDailyEntry(entry) {
     const docId = `${entry.dateKey}_${entry.clientId}`;
@@ -493,11 +615,23 @@ statsRouter.post("/ball", requireAuth, async (req, res) => {
     res.status(500).json({ error: "Failed to update stats" });
   }
 });
+function resolveOwnerKey(req, rawClientId) {
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
+  const auth = token ? verifyToken(token) : null;
+  if (auth) return `user_${auth.userId}`;
+  const cleanClientId = String(rawClientId ?? "").trim().slice(0, 64);
+  return cleanClientId ? `guest_${cleanClientId}` : void 0;
+}
+function toPublicStreakEntry(entry) {
+  const { ownerKey: _omit, ...publicEntry } = entry;
+  return publicEntry;
+}
 statsRouter.post("/streak", async (req, res) => {
   try {
-    const { name, streak, points, callMode, pitch, isGuest, lives_burnt } = req.body ?? {};
+    const { name, streak, points, callMode, pitch, isGuest, lives_burnt, clientId } = req.body ?? {};
     const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "";
     const auth = token ? verifyToken(token) : null;
+    const ownerKey = resolveOwnerKey(req, clientId);
     const cleanName = (auth?.name?.trim() || String(name ?? "").trim() || auth?.email.split("@")[0] || "Umpire").slice(0, 24);
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
@@ -517,11 +651,11 @@ statsRouter.post("/streak", async (req, res) => {
       pitch: cleanPitch,
       isGuest: Boolean(isGuest),
       lives_burnt: cleanLivesBurnt,
+      ...ownerKey ? { ownerKey } : {},
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     await getDb().saveStreakEntry(entry);
-    const { lives_burnt: _omit, ...publicEntry } = entry;
-    res.json({ ok: true, entry: publicEntry });
+    res.json({ ok: true, entry: toPublicStreakEntry(entry) });
   } catch (err) {
     console.error("[Stats] POST /streak error:", err);
     res.status(500).json({ error: "Failed to save streak" });
@@ -530,14 +664,21 @@ statsRouter.post("/streak", async (req, res) => {
 statsRouter.get("/leaderboard", async (req, res) => {
   try {
     const rawPeriod = String(req.query.period ?? "daily");
-    const period = rawPeriod === "monthly" || rawPeriod === "weekly" ? rawPeriod : "daily";
+    const period = rawPeriod === "monthly" || rawPeriod === "weekly" || rawPeriod === "all" ? rawPeriod : "daily";
     const validPitches = /* @__PURE__ */ new Set(["green", "dusty", "bouncy", "flat"]);
     const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : "green";
-    const days = period === "monthly" ? 30 : period === "weekly" ? 7 : 1;
-    const sinceIso = new Date(Date.now() - days * 864e5).toISOString();
-    const rawEntries = await getDb().getTopStreaks(sinceIso, 10, pitch);
-    const entries = rawEntries.map(({ lives_burnt: _omit, ...rest }) => rest);
-    res.json({ period, pitch, entries });
+    const ownerKey = resolveOwnerKey(req, req.query.clientId);
+    const result = period === "all" ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey) : await getDb().getTopStreaksWithSelf(
+      new Date(
+        Date.now() - (period === "monthly" ? 30 : period === "weekly" ? 7 : 1) * 864e5
+      ).toISOString(),
+      10,
+      pitch,
+      ownerKey
+    );
+    const entries = result.entries.map(toPublicStreakEntry);
+    const myBest = result.myBest ? { rank: result.myBest.rank, entry: toPublicStreakEntry(result.myBest.entry) } : null;
+    res.json({ period, pitch, entries, myBest });
   } catch (err) {
     console.error("[Stats] GET /leaderboard error:", err);
     res.status(500).json({ error: "Failed to load leaderboard" });

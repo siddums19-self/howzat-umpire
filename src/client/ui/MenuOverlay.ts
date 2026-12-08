@@ -15,7 +15,7 @@ import {
   PitchType,
 } from '@shared/types';
 import { QualitySetting } from '../engine/QualityManager';
-import { ApiClient, AuthUser, getClientId, UserStats } from '../net/ApiClient';
+import { ApiClient, AuthUser, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
 import { DailyChallengeSpec, formatIstTime, getDailyChallenge, prevIstDateKey } from '@shared/dailyChallenge';
@@ -1304,7 +1304,7 @@ export class MenuOverlay {
   }
 
   private async renderLeaderboard(
-    period: 'daily' | 'weekly' | 'monthly' = 'daily',
+    period: LeaderboardPeriod = 'daily',
     pitch: PitchType = 'green'
   ): Promise<void> {
     const pitches: PitchType[] = ['green', 'dusty', 'bouncy', 'flat'];
@@ -1321,6 +1321,7 @@ export class MenuOverlay {
           <button class="lb-seg-btn ${period === 'daily' ? 'active' : ''}" data-lb="daily">Daily</button>
           <button class="lb-seg-btn ${period === 'weekly' ? 'active' : ''}" data-lb="weekly">Weekly</button>
           <button class="lb-seg-btn ${period === 'monthly' ? 'active' : ''}" data-lb="monthly">Monthly</button>
+          <button class="lb-seg-btn ${period === 'all' ? 'active' : ''}" data-lb="all">All Time</button>
         </div>
         <div class="pitch-chips">
           ${pitches
@@ -1338,7 +1339,7 @@ export class MenuOverlay {
     `;
     this.el.querySelectorAll('[data-lb]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        void this.renderLeaderboard(btn.getAttribute('data-lb') as 'daily' | 'weekly' | 'monthly', pitch);
+        void this.renderLeaderboard(btn.getAttribute('data-lb') as LeaderboardPeriod, pitch);
       });
     });
     this.el.querySelectorAll('[data-lbp]').forEach((btn) => {
@@ -1356,23 +1357,29 @@ export class MenuOverlay {
     try {
       const data = await ApiClient.getStreakLeaderboard(period, pitch);
       if (data.entries.length === 0) {
-        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No ${pitch}-pitch streaks for ${period} yet.</div>`;
+        const periodLabel = period === 'all' ? 'all time' : period;
+        rowsEl.innerHTML = `<div style="opacity:0.75;padding:12px 0;">No ${pitch}-pitch streaks for ${periodLabel} yet.</div>`;
       } else {
+        const isAllTime = period === 'all';
+        const cols = isAllTime ? '24px 1fr 44px 48px 38px 38px' : '34px 1fr 64px 64px';
+        const gap = isAllTime ? '4px' : '6px';
         rowsEl.innerHTML = `
-          <div style="display:grid;grid-template-columns:34px 1fr 64px 64px;gap:6px;font-size:11px;font-weight:800;opacity:0.7;padding:4px 8px;">
-            <span>#</span><span>Name</span><span style="text-align:right;">Streak</span><span style="text-align:right;">Points</span>
+          <div style="display:grid;grid-template-columns:${cols};gap:${gap};font-size:11px;font-weight:800;opacity:0.7;padding:4px 8px;">
+            <span>#</span><span>Name</span><span style="text-align:right;">${isAllTime ? 'Strk' : 'Streak'}</span><span style="text-align:right;">${isAllTime ? 'Pts' : 'Points'}</span>${isAllTime ? '<span style="text-align:right;">Lives</span><span style="text-align:right;">Days</span>' : ''}
           </div>
           ${data.entries
             .map(
               (e, i) =>
-                `<div class="stat-box" style="display:grid;grid-template-columns:34px 1fr 64px 64px;gap:6px;align-items:center;margin-bottom:4px;padding:6px 8px;">
+                `<div class="stat-box" style="display:grid;grid-template-columns:${cols};gap:${gap};align-items:center;margin-bottom:4px;padding:6px 8px;">
                   <span>#${i + 1}</span>
                   <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${e.name}${e.isGuest ? ' (G)' : ''}</strong>
                   <span style="text-align:right;">${e.streak}</span>
                   <span style="text-align:right;">${e.points}</span>
+                  ${isAllTime ? `<span style="text-align:right;opacity:0.85;">${e.lives_burnt ?? '-'}</span><span style="text-align:right;opacity:0.85;">${daysAgoFromIso(e.createdAt)}</span>` : ''}
                 </div>`
             )
             .join('')}
+          ${formatMyBestHtml(data.myBest ?? null, period, pitch)}
         `;
       }
     } catch {

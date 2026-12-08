@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Router } from 'express';
+import { Request, Router } from 'express';
 import { getIstDateKey } from '@shared/dailyChallenge';
 import { AuthedRequest, COOKIE_NAME, requireAuth, verifyToken } from '../auth';
 import { getDb } from '../db';
@@ -90,11 +90,27 @@ statsRouter.post('/ball', requireAuth, async (req: AuthedRequest, res) => {
   }
 });
 
+function resolveOwnerKey(req: Request, rawClientId?: unknown): string | undefined {
+  const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
+  const auth = token ? verifyToken(token) : null;
+  if (auth) return `user_${auth.userId}`;
+  const cleanClientId = String(rawClientId ?? '').trim().slice(0, 64);
+  return cleanClientId ? `guest_${cleanClientId}` : undefined;
+}
+
+function toPublicStreakEntry<T extends { ownerKey?: string }>(
+  entry: T
+): Omit<T, 'ownerKey'> {
+  const { ownerKey: _omit, ...publicEntry } = entry;
+  return publicEntry;
+}
+
 statsRouter.post('/streak', async (req, res) => {
   try {
-    const { name, streak, points, callMode, pitch, isGuest, lives_burnt } = req.body ?? {};
+    const { name, streak, points, callMode, pitch, isGuest, lives_burnt, clientId } = req.body ?? {};
     const token = req.cookies?.[COOKIE_NAME] || req.headers.authorization?.replace(/^Bearer\s+/i, '') || '';
     const auth = token ? verifyToken(token) : null;
+    const ownerKey = resolveOwnerKey(req, clientId);
     const cleanName = (auth?.name?.trim() || String(name ?? '').trim() || auth?.email.split('@')[0] || 'Umpire').slice(0, 24);
     const cleanStreak = Math.max(0, Math.floor(Number(streak ?? 0)));
     const cleanPoints = Math.max(0, Math.floor(Number(points ?? 0)));
@@ -114,11 +130,11 @@ statsRouter.post('/streak', async (req, res) => {
       pitch: cleanPitch,
       isGuest: Boolean(isGuest),
       lives_burnt: cleanLivesBurnt,
+      ...(ownerKey ? { ownerKey } : {}),
       createdAt: new Date().toISOString(),
     };
     await getDb().saveStreakEntry(entry);
-    const { lives_burnt: _omit, ...publicEntry } = entry;
-    res.json({ ok: true, entry: publicEntry });
+    res.json({ ok: true, entry: toPublicStreakEntry(entry) });
   } catch (err) {
     console.error('[Stats] POST /streak error:', err);
     res.status(500).json({ error: 'Failed to save streak' });
@@ -128,14 +144,29 @@ statsRouter.post('/streak', async (req, res) => {
 statsRouter.get('/leaderboard', async (req, res) => {
   try {
     const rawPeriod = String(req.query.period ?? 'daily');
-    const period = rawPeriod === 'monthly' || rawPeriod === 'weekly' ? rawPeriod : 'daily';
+    const period =
+      rawPeriod === 'monthly' || rawPeriod === 'weekly' || rawPeriod === 'all'
+        ? rawPeriod
+        : 'daily';
     const validPitches = new Set(['green', 'dusty', 'bouncy', 'flat']);
     const pitch = validPitches.has(String(req.query.pitch)) ? String(req.query.pitch) : 'green';
-    const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1;
-    const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
-    const rawEntries = await getDb().getTopStreaks(sinceIso, 10, pitch);
-    const entries = rawEntries.map(({ lives_burnt: _omit, ...rest }) => rest);
-    res.json({ period, pitch, entries });
+    const ownerKey = resolveOwnerKey(req, req.query.clientId);
+    const result =
+      period === 'all'
+        ? await getDb().getAllTimeTopStreaksWithSelf(10, pitch, ownerKey)
+        : await getDb().getTopStreaksWithSelf(
+            new Date(
+              Date.now() - (period === 'monthly' ? 30 : period === 'weekly' ? 7 : 1) * 86_400_000
+            ).toISOString(),
+            10,
+            pitch,
+            ownerKey
+          );
+    const entries = result.entries.map(toPublicStreakEntry);
+    const myBest = result.myBest
+      ? { rank: result.myBest.rank, entry: toPublicStreakEntry(result.myBest.entry) }
+      : null;
+    res.json({ period, pitch, entries, myBest });
   } catch (err) {
     console.error('[Stats] GET /leaderboard error:', err);
     res.status(500).json({ error: 'Failed to load leaderboard' });

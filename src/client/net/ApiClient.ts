@@ -91,6 +91,38 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return (data ?? {}) as T;
 }
 
+export type LeaderboardPeriod = 'daily' | 'weekly' | 'monthly' | 'all';
+
+export interface StreakLeaderboardEntry {
+  id: string;
+  name: string;
+  streak: number;
+  points: number;
+  callMode: string;
+  pitch: string;
+  isGuest: boolean;
+  lives_burnt?: number;
+  createdAt: string;
+}
+
+export interface MyBestStreakInfo {
+  rank: number | null;
+  entry: StreakLeaderboardEntry;
+}
+
+export function daysAgoFromIso(iso: string): number {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / 86_400_000));
+}
+
+export function formatMyBestHtml(myBest: MyBestStreakInfo | null, period: LeaderboardPeriod, pitch: string): string {
+  if (!myBest) return '';
+  const rankLabel = myBest.rank !== null ? `#${myBest.rank}` : 'Outside Top 10';
+  const daysPart = period === 'all' ? ` · ${daysAgoFromIso(myBest.entry.createdAt)}d ago` : '';
+  return `<div class="my-best-banner">Your Best (${pitch}): <strong>${rankLabel}</strong> · Streak <strong>${myBest.entry.streak}</strong> · <strong>${myBest.entry.points}</strong> pts${daysPart}</div>`;
+}
+
 export const ApiClient = {
   me: () => req<{ user: AuthUser }>('/api/auth/me'),
   login: async (email: string, password: string) => {
@@ -144,16 +176,19 @@ export const ApiClient = {
     isGuest: boolean;
     lives_burnt?: number;
   }) =>
-    req<{ ok: boolean }>('/api/stats/streak', {
+    req<{ ok: boolean; entry?: StreakLeaderboardEntry }>('/api/stats/streak', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, clientId: getClientId() }),
     }),
-  getStreakLeaderboard: (period: 'daily' | 'weekly' | 'monthly' = 'daily', pitch: string = 'green') =>
+  getStreakLeaderboard: (period: LeaderboardPeriod = 'daily', pitch: string = 'green') =>
     req<{
       period: string;
       pitch: string;
-      entries: { id: string; name: string; streak: number; points: number; callMode: string; pitch: string; isGuest: boolean; createdAt: string }[];
-    }>(`/api/stats/leaderboard?period=${period}&pitch=${encodeURIComponent(pitch)}`),
+      entries: StreakLeaderboardEntry[];
+      myBest?: MyBestStreakInfo | null;
+    }>(
+      `/api/stats/leaderboard?period=${period}&pitch=${encodeURIComponent(pitch)}&clientId=${encodeURIComponent(getClientId())}`
+    ),
   getDailyLeaderboard: (dateKey: string, clientId: string) =>
     req<{
       dateKey: string;
