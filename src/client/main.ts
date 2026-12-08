@@ -207,6 +207,9 @@ const scene = new GameScene(
       if (fpsEl) fpsEl.textContent = fpsText;
     },
     onResultOrbitStart: () => {
+      if (uiState === 'match_over' && matchSettings.streakMode && currentStreak > 0 && !streakSubmitted) {
+        return;
+      }
       hideResultCard = true;
       renderHud();
     },
