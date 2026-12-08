@@ -534,7 +534,7 @@ export class GameScene {
       return;
     }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, select, a, .hud-pill, .hud-top-actions, .bottom-actions')) {
+    if (target?.closest('button, input, select, a, .hud-pill, .hud-top-actions, .bottom-actions, .result-card')) {
       return;
     }
     this.draggingOrbit = true;

@@ -1482,9 +1482,14 @@ function renderHud(caption = ''): void {
         const reasonHtml = currentVerdict
           ? `<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-top:5px;">Last ball: ${currentVerdict.reason}</div>${movementHtml()}`
           : '';
-        centerHtml = `
-          <div class="result-card" style="min-width:290px;">
-            <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
+        const showStreakLb = !needsSave;
+        scene.setResultOrbitEnabled(!mpActive && (!showStreakLb || hideResultCard));
+        centerHtml = hideResultCard
+          ? ''
+          : `
+          <div class="result-card" style="min-width:290px;position:relative;">
+            <button id="btn-close-streak-lb" aria-label="Close leaderboard" title="Close to view 360° replay" style="position:absolute;top:8px;right:8px;width:34px;height:34px;min-width:34px;min-height:34px;padding:0;border-radius:50%;border:1px solid rgba(15,23,42,0.18);background:rgba(15,23,42,0.08);color:#0f172a;font-size:16px;font-weight:800;line-height:32px;text-align:center;cursor:pointer;pointer-events:auto;touch-action:manipulation;">✕</button>
+            <div style="font-size:21px;font-weight:900;margin-bottom:4px;padding:0 28px;">Streak Ended!</div>
             <div>Best Streak: <strong>${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
             ${streakSubmitted ? '<div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>' : ''}
             ${reasonHtml}
@@ -1623,6 +1628,7 @@ function renderHud(caption = ''): void {
       <div class="hud-top-right">
         ${mpBoardHtml}
         <div class="hud-top-actions">
+          ${uiState === 'match_over' && matchSettings.streakMode && hideResultCard ? `<button id="btn-reopen-streak-lb" class="hud-home" aria-label="Show Leaderboard" title="Show Leaderboard">🏆</button>` : ''}
           ${uiState === 'ready' || uiState === 'result' ? `<button id="btn-scoring-help" class="hud-home" aria-label="Scoring Rules" title="Scoring Rules">?</button>` : ''}
           <button id="btn-home" class="hud-home" aria-label="Home" title="Home">🏠</button>
           ${appSettings.showFps ? `<div class="hud-pill" id="fps-meter">${fpsText}</div>` : ''}
@@ -1701,6 +1707,17 @@ function renderHud(caption = ''): void {
     audio.unlock();
     audio.playUiClick();
     showScoringPopup = !showScoringPopup;
+    renderHud();
+  });
+  document.getElementById('btn-close-streak-lb')?.addEventListener('click', () => {
+    audio.playUiClick();
+    hideResultCard = true;
+    scene.setResultOrbitEnabled(!mpActive);
+    renderHud();
+  });
+  document.getElementById('btn-reopen-streak-lb')?.addEventListener('click', () => {
+    audio.playUiClick();
+    hideResultCard = false;
     renderHud();
   });
   document.getElementById('btn-out')?.addEventListener('click', () => submitDecision('OUT'));
