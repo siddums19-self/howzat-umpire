@@ -1498,10 +1498,13 @@ function renderHud(caption = ''): void {
     const playAgainBtn = canPlayAgain
       ? `<button id="btn-play-again" class="btn btn-primary">${playAgainLabel}</button>`
       : '';
+    const backMenuBtn = `<button id="btn-back-menu" class="btn btn-primary" ${canPlayAgain ? 'style="background:#475569;"' : ''}>Main Menu</button>`;
     bottomHtml =
       mpActive && mpIsPrivate && mpIsHost
         ? `<div style="display:flex;gap:10px;margin:0 auto;"><button id="btn-rematch" class="btn btn-primary">Rematch</button><button id="btn-back-menu" class="btn btn-primary" style="background:#475569;">Menu</button></div>`
-        : `<div class="bottom-actions">${viewOverBtn}${playAgainBtn}<button id="btn-back-menu" class="btn btn-primary" ${canPlayAgain ? 'style="background:#475569;"' : ''}>Main Menu</button></div>`;
+        : viewOverBtn && canPlayAgain
+          ? `<div class="bottom-actions bottom-actions--stacked">${viewOverBtn}<div class="bottom-actions-pair">${playAgainBtn}${backMenuBtn}</div></div>`
+          : `<div class="bottom-actions">${viewOverBtn}${playAgainBtn}${backMenuBtn}</div>`;
   } else if (uiState === 'deciding') {
     const isWideCheck = Boolean(currentVerdict?.missesBody);
     bottomHtml = isWideCheck
