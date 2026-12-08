@@ -10,7 +10,6 @@ export interface ShareCardOptions {
   correctCount: number;
   ballsJudged: number;
   livesBurnt: number;
-  ballOutcomes: boolean[];
 }
 
 function drawRoundedRect(
@@ -34,10 +33,8 @@ function drawRoundedRect(
  * Renders a crisp PNG scorecard image suitable for sharing to WhatsApp / social apps.
  */
 export async function generateShareCardBlob(opts: ShareCardOptions): Promise<Blob | null> {
-  const shownBalls = opts.ballOutcomes.length > 18 ? opts.ballOutcomes.slice(-12) : opts.ballOutcomes;
-  const rowsCount = Math.max(1, Math.ceil(shownBalls.length / 6));
   const width = 720;
-  const height = 384 + rowsCount * 54 + (opts.ballOutcomes.length > 18 ? 26 : 0);
+  const height = 320;
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -115,38 +112,9 @@ export async function generateShareCardBlob(opts: ShareCardOptions): Promise<Blo
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(42, 230);
-  ctx.lineTo(width - 42, 230);
+  ctx.moveTo(42, 232);
+  ctx.lineTo(width - 42, 232);
   ctx.stroke();
-
-  // Ball-by-ball Wordle grid
-  let gridStartY = 258;
-  if (opts.ballOutcomes.length > 18) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 16px system-ui, -apple-system, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`Last 12 of ${opts.ballOutcomes.length} balls`, width / 2, gridStartY);
-    gridStartY += 26;
-  }
-
-  const tileSize = 42;
-  const tileGap = 12;
-  for (let r = 0; r < rowsCount; r++) {
-    const slice = shownBalls.slice(r * 6, r * 6 + 6);
-    const rowWidth = slice.length * tileSize + (slice.length - 1) * tileGap;
-    const startX = (width - rowWidth) / 2;
-    const y = gridStartY + r * (tileSize + tileGap);
-    slice.forEach((ok, idx) => {
-      const x = startX + idx * (tileSize + tileGap);
-      ctx.fillStyle = ok ? '#10b981' : '#ef4444';
-      drawRoundedRect(ctx, x, y, tileSize, tileSize, 10);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '900 22px system-ui, -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(ok ? '✓' : '✗', x + tileSize / 2, y + 29);
-    });
-  }
 
   // Bottom-left tagline
   const footerText =

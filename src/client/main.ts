@@ -76,7 +76,6 @@ type StreakRow = { id: string; name: string; streak: number; points: number; pit
 let streakEntries: StreakRow[] = [];
 let streakMyBest: MyBestStreakInfo | null = null;
 let lastSavedStreakId: string | null = null;
-let matchBallOutcomes: boolean[] = [];
 let streakLoading = false;
 let showScoringPopup = false;
 let hideResultCard = false;
@@ -519,7 +518,6 @@ function startMatch(settings: MatchSettings, forcedSeed?: number): void {
   streakEntries = [];
   streakMyBest = null;
   lastSavedStreakId = null;
-  matchBallOutcomes = [];
   drsState = createInitialDrsState();
   lastSpeedKmh = null;
   overPlan = planOver(hashSeed(matchSeed, currentOver));
@@ -845,7 +843,6 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   let lifeEarnedThisBall = false;
   let lifeBurnedThisBall = false;
   let streak10Unlocked = false;
-  matchBallOutcomes.push(res.correct);
   if (res.correct) {
     correctCount++;
     if (elapsed <= FAST_DECISION_THRESHOLD) {
@@ -1132,27 +1129,17 @@ async function loadStreakLeaderboard(
   renderHud();
 }
 
+const GAME_SHARE_URL = 'https://howzat-umpire-sid.cloud.run/';
+
 function buildShareResultText(): string {
-  const shownBalls = matchBallOutcomes.length > 18 ? matchBallOutcomes.slice(-12) : matchBallOutcomes;
-  const rows: string[] = [];
-  for (let i = 0; i < shownBalls.length; i += 6) {
-    rows.push(
-      shownBalls
-        .slice(i, i + 6)
-        .map((ok) => (ok ? '🟩' : '🟥'))
-        .join('')
-    );
-  }
-  const ballNote = matchBallOutcomes.length > 18 ? ` (last 12 of ${matchBallOutcomes.length})` : '';
-  const grid = rows.length > 0 ? `\n${rows.join('\n')}${ballNote}` : '';
   const acc = ballsJudged > 0 ? Math.round((correctCount / ballsJudged) * 100) : 0;
 
   if (activeDailyChallenge) {
     const status = dailyCompleted ? '🎉 Completed' : '❌ Failed';
-    return `🏏 Howzat Daily (${activeDailyChallenge.dateKey})\n${status} · ${correctCount}/${ballsJudged} (${acc}%) · ${totalPoints} pts${grid}`;
+    return ` ${GAME_SHARE_URL}\n🏏 Howzat Daily (${activeDailyChallenge.dateKey})\n${status} · ${correctCount}/${ballsJudged} (${acc}%) · ${totalPoints} pts`;
   }
   const pitchLabel = matchSettings.pitch.charAt(0).toUpperCase() + matchSettings.pitch.slice(1);
-  return `🏏 Howzat Streak (${pitchLabel} Pitch)\n🔥 Streak: ${currentStreak} · ${totalPoints} pts${grid}`;
+  return ` ${GAME_SHARE_URL}\n🏏 Howzat Streak (${pitchLabel} Pitch)\n🔥 Streak: ${currentStreak} · ${totalPoints} pts`;
 }
 
 function overIntroHtml(): string {
@@ -1489,7 +1476,7 @@ function renderHud(caption = ''): void {
           <div class="result-card" style="min-width:290px;">
             <div style="font-size:21px;font-weight:900;margin-bottom:4px;">Streak Ended!</div>
             <div>Best Streak: <strong>${currentStreak}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
-            <div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>
+            ${streakSubmitted ? '<div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>' : ''}
             ${reasonHtml}
             ${formHtml}
             ${lbHtml}
@@ -1731,76 +1718,99 @@ function renderHud(caption = ''): void {
     }
     void loadStreakLeaderboard(streakPeriod, matchSettings.pitch);
   });
+  let shareInFlight = false;
   document.getElementById('btn-share-result')?.addEventListener('click', async () => {
+    if (shareInFlight) return;
+    shareInFlight = true;
     audio.playUiClick();
-    const btn = document.getElementById('btn-share-result');
-    const text = buildShareResultText();
-    const inputName = (document.getElementById('streak-name-input') as HTMLInputElement | null)?.value?.trim();
-    const playerName =
-      inputName ||
-      menu.getUser()?.name ||
-      menu.getUser()?.email.split('@')[0] ||
-      localStorage.getItem('howzat_player_name') ||
-      'Umpire';
-    const dateLabel =
-      activeDailyChallenge?.dateKey ??
-      new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-    const blob = await generateShareCardBlob({
-      mode: activeDailyChallenge ? 'daily' : 'streak',
-      playerName,
-      dateLabel,
-      dateKey: activeDailyChallenge?.dateKey,
-      dailyCompleted,
-      pitch: activeDailyChallenge?.pitch ?? matchSettings.pitch,
-      streak: currentStreak,
-      points: totalPoints,
-      correctCount,
-      ballsJudged,
-      livesBurnt: livesBurntCount,
-      ballOutcomes: matchBallOutcomes,
-    });
+    const btn = document.getElementById('btn-share-result') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const text = buildShareResultText();
+      const inputName = (document.getElementById('streak-name-input') as HTMLInputElement | null)?.value?.trim();
+      const playerName =
+        inputName ||
+        menu.getUser()?.name ||
+        menu.getUser()?.email.split('@')[0] ||
+        localStorage.getItem('howzat_player_name') ||
+        'Umpire';
+      const dateLabel =
+        activeDailyChallenge?.dateKey ??
+        new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      const blob = await generateShareCardBlob({
+        mode: activeDailyChallenge ? 'daily' : 'streak',
+        playerName,
+        dateLabel,
+        dateKey: activeDailyChallenge?.dateKey,
+        dailyCompleted,
+        pitch: activeDailyChallenge?.pitch ?? matchSettings.pitch,
+        streak: currentStreak,
+        points: totalPoints,
+        correctCount,
+        ballsJudged,
+        livesBurnt: livesBurntCount,
+      });
 
-    if (blob) {
-      const file = new File([blob], 'howzat-result.png', { type: 'image/png' });
-      const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
-      if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
-        try {
-          await nav.share({ files: [file], title: 'Howzat Umpire Result', text });
-          if (btn) {
-            btn.textContent = '✅ Shared!';
-            window.setTimeout(() => {
-              if (btn.isConnected) btn.textContent = '📤 Share Result';
-            }, 2000);
+      if (blob) {
+        const file = new File([blob], 'howzat-result.png', { type: 'image/png' });
+        const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+        const canShareFiles =
+          typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }));
+        if (canShareFiles) {
+          const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+          if (!isMobile) {
+            try {
+              await navigator.clipboard?.writeText(text);
+            } catch {
+              // ignore clipboard errors
+            }
+          }
+          try {
+            // On desktop Chrome (macOS), passing `text` alongside `files` prepends the local WebShare file path to `text`.
+            await nav.share(
+              isMobile
+                ? { files: [file], title: 'Howzat Umpire', text }
+                : { files: [file] }
+            );
+            if (btn) {
+              btn.textContent = isMobile ? '✅ Shared!' : '✅ Shared! (Text Copied)';
+              window.setTimeout(() => {
+                if (btn.isConnected) btn.textContent = '📤 Share Result';
+              }, 2000);
+            }
+          } catch {
+            // User cancelled or share sheet closed; do not trigger a duplicate download.
           }
           return;
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
         }
+
+        // Fallback when file sharing is unavailable: download PNG image and copy text.
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'howzat-result.png';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
 
-      // Desktop / fallback: download PNG image and also copy text summary.
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'howzat-result.png';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+        }
+      } catch {
+        // ignore clipboard errors
       }
-    } catch {
-      // ignore clipboard errors
-    }
-    if (btn) {
-      btn.textContent = blob ? '✅ Image Saved!' : '✅ Copied!';
-      window.setTimeout(() => {
-        if (btn.isConnected) btn.textContent = '📤 Share Result';
-      }, 2000);
+      if (btn) {
+        btn.textContent = blob ? '✅ Image Saved!' : '✅ Copied!';
+        window.setTimeout(() => {
+          if (btn.isConnected) btn.textContent = '📤 Share Result';
+        }, 2000);
+      }
+    } finally {
+      shareInFlight = false;
+      if (btn && btn.isConnected) btn.disabled = false;
     }
   });
   document.querySelectorAll('[data-sp]').forEach((el) => {
