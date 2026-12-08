@@ -12,7 +12,7 @@ import { AudioEngine } from './audio/AudioEngine';
 import { GameScene } from './engine/GameScene';
 import { QualityManager } from './engine/QualityManager';
 import { NativeBridge } from './native/NativeBridge';
-import { ApiClient, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, MyBestStreakInfo } from './net/ApiClient';
+import { ApiClient, dailyDoneInfoKey, dailyDoneKey, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, MyBestStreakInfo } from './net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from './net/MultiplayerClient';
 import { ACTIVE_STREAK_KEY, AppSettings, CAL_19_SVG, computeStreakSaveSig, MenuOverlay, MIN_RESUME_STREAK, MpLobbyInfo } from './ui/MenuOverlay';
 import { generateShareCardBlob } from './ui/ShareCard';
@@ -911,9 +911,10 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       matchCompleted = true;
       if (!dailySubmitted) {
         dailySubmitted = true;
-        localStorage.setItem(`howzat_daily_done_${activeDailyChallenge.dateKey}`, '1');
+        const uid = menu.getUser()?.id ?? null;
+        localStorage.setItem(dailyDoneKey(activeDailyChallenge.dateKey, uid), '1');
         localStorage.setItem(
-          `howzat_daily_done_info_${activeDailyChallenge.dateKey}`,
+          dailyDoneInfoKey(activeDailyChallenge.dateKey, uid),
           JSON.stringify({
             name: dailyPlayerName,
             points: totalPoints,

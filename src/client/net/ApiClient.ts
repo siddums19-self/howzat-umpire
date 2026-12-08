@@ -211,6 +211,16 @@ export const ApiClient = {
     }),
 };
 
+export function dailyDoneKey(dateKey: string, userId?: string | null): string {
+  const scope = userId ? `user_${userId}` : `guest_${getClientId()}`;
+  return `howzat_daily_done_${scope}_${dateKey}`;
+}
+
+export function dailyDoneInfoKey(dateKey: string, userId?: string | null): string {
+  const scope = userId ? `user_${userId}` : `guest_${getClientId()}`;
+  return `howzat_daily_done_info_${scope}_${dateKey}`;
+}
+
 export function getClientId(): string {
   const key = 'howzat_client_id';
   let id = localStorage.getItem(key);

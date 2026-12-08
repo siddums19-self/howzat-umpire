@@ -15,7 +15,7 @@ import {
   PitchType,
 } from '@shared/types';
 import { QualitySetting } from '../engine/QualityManager';
-import { ApiClient, AuthUser, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, UserStats } from '../net/ApiClient';
+import { ApiClient, AuthUser, dailyDoneInfoKey, dailyDoneKey, daysAgoFromIso, formatMyBestHtml, getClientId, LeaderboardPeriod, UserStats } from '../net/ApiClient';
 import { MpPlayerSummary, MpRoomSettings, MultiplayerClient } from '../net/MultiplayerClient';
 import { DECISION_TIME_LIMIT, FAST_DECISION_THRESHOLD } from '@shared/constants';
 import { DailyChallengeSpec, formatIstTime, getDailyChallenge, prevIstDateKey } from '@shared/dailyChallenge';
@@ -525,10 +525,17 @@ export class MenuOverlay {
   private async renderDaily(): Promise<void> {
     const ch = getDailyChallenge();
     const clientId = getClientId();
-    const localDone = localStorage.getItem(`howzat_daily_done_${ch.dateKey}`) === '1';
+    const uid = this.user?.id ?? null;
+    const doneKey = dailyDoneKey(ch.dateKey, uid);
+    const infoKey = dailyDoneInfoKey(ch.dateKey, uid);
+    const localDone =
+      localStorage.getItem(doneKey) === '1' ||
+      (!uid && localStorage.getItem(`howzat_daily_done_${ch.dateKey}`) === '1');
     let localInfo: { name: string; points: number; streak: number; ballsJudged: number; completedAt: string } | null = null;
     try {
-      const raw = localStorage.getItem(`howzat_daily_done_info_${ch.dateKey}`);
+      const raw =
+        localStorage.getItem(infoKey) ??
+        (!uid ? localStorage.getItem(`howzat_daily_done_info_${ch.dateKey}`) : null);
       if (raw) localInfo = JSON.parse(raw);
     } catch {
       localInfo = null;
@@ -631,7 +638,11 @@ export class MenuOverlay {
 
       let dailyStreak = 0;
       let cursor = done ? ch.dateKey : prevIstDateKey(ch.dateKey);
-      while (dailyStreak < 365 && localStorage.getItem(`howzat_daily_done_${cursor}`) === '1') {
+      while (
+        dailyStreak < 365 &&
+        (localStorage.getItem(dailyDoneKey(cursor, uid)) === '1' ||
+          (!uid && localStorage.getItem(`howzat_daily_done_${cursor}`) === '1'))
+      ) {
         dailyStreak++;
         cursor = prevIstDateKey(cursor);
       }
@@ -692,10 +703,15 @@ export class MenuOverlay {
     try {
       const res = await ApiClient.getDailyLeaderboard(ch.dateKey, clientId);
       if (this.screen === 'daily') {
-        const isDone = localDone || res.completedByClient;
-        if (res.completedByClient) localStorage.setItem(`howzat_daily_done_${ch.dateKey}`, '1');
+        const isDone = uid ? res.completedByClient : localDone || res.completedByClient;
+        if (res.completedByClient) {
+          localStorage.setItem(doneKey, '1');
+        } else if (uid) {
+          localStorage.removeItem(doneKey);
+          localStorage.removeItem(infoKey);
+        }
         if (res.myEntry) {
-          localStorage.setItem(`howzat_daily_done_info_${ch.dateKey}`, JSON.stringify(res.myEntry));
+          localStorage.setItem(infoKey, JSON.stringify(res.myEntry));
         }
         draw(isDone, res.myEntry, res.entries);
       }
