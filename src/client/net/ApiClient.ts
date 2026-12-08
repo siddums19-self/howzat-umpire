@@ -137,7 +137,7 @@ export const ApiClient = {
   signup: async (name: string, email: string, password: string) => {
     const res = await req<{ user: AuthUser; token?: string }>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, clientId: getClientId() }),
     });
     await setAuthToken(res.token);
     return res;

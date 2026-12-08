@@ -20,6 +20,7 @@ authRouter.post('/signup', async (req, res) => {
     const name = String(req.body?.name ?? '').trim().slice(0, 24);
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
+    const clientId = String(req.body?.clientId ?? '').trim().slice(0, 64);
 
     if (!name) {
       res.status(400).json({ error: 'Please enter your name.' });
@@ -50,6 +51,9 @@ authRouter.post('/signup', async (req, res) => {
       passwordHash,
       createdAt: new Date().toISOString(),
     });
+    if (clientId) {
+      await db.claimGuestData(clientId, userId, name);
+    }
 
     const token = signToken({ userId, email, name });
     setAuthCookie(res, token);

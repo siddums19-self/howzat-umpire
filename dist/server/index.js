@@ -136,6 +136,24 @@ var InMemoryDb = class {
   async getDailyEntries(dateKey, limit) {
     return this.dailies.filter((e) => e.dateKey === dateKey).sort((a, b) => a.completedAt.localeCompare(b.completedAt)).slice(0, limit);
   }
+  async claimGuestData(guestClientId, userId, userName) {
+    const guestOwnerKey = `guest_${guestClientId}`;
+    const userOwnerKey = `user_${userId}`;
+    for (const s of this.streaks) {
+      if (s.ownerKey === guestOwnerKey) {
+        s.ownerKey = userOwnerKey;
+        s.isGuest = false;
+        if (userName) s.name = userName;
+      }
+    }
+    for (const d of this.dailies) {
+      if (d.clientId === guestClientId) {
+        d.clientId = userOwnerKey;
+        d.isGuest = false;
+        if (userName) d.name = userName;
+      }
+    }
+  }
 };
 var FirestoreDb = class _FirestoreDb {
   fs;
@@ -296,6 +314,80 @@ var FirestoreDb = class _FirestoreDb {
     const snap = await this.fs.collection("dailyCompletions").where("dateKey", "==", dateKey).get();
     return snap.docs.map((d) => d.data()).sort((a, b) => a.completedAt.localeCompare(b.completedAt)).slice(0, limit);
   }
+  async claimGuestData(guestClientId, userId, userName) {
+    const guestOwnerKey = `guest_${guestClientId}`;
+    const userOwnerKey = `user_${userId}`;
+    const streakSnap = await this.fs.collection("streaks").where("ownerKey", "==", guestOwnerKey).get();
+    if (!streakSnap.empty) {
+      const batch = this.fs.batch();
+      for (const doc of streakSnap.docs) {
+        batch.update(doc.ref, {
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...userName ? { name: userName } : {}
+        });
+      }
+      await batch.commit();
+    }
+    const guestBestRef = this.fs.collection("player_bests").doc(guestOwnerKey);
+    const guestBestDoc = await guestBestRef.get();
+    if (guestBestDoc.exists) {
+      const guestByPitch = guestBestDoc.data()?.byPitch ?? {};
+      const userByPitch = await this.getPlayerBestMap(userOwnerKey);
+      const merged = { ...userByPitch };
+      for (const [pitchKey, entry] of Object.entries(guestByPitch)) {
+        const claimed = {
+          ...entry,
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...userName ? { name: userName } : {}
+        };
+        const prev = merged[pitchKey];
+        if (!prev || isBetterStreak(claimed, prev)) {
+          merged[pitchKey] = claimed;
+        }
+      }
+      this.playerBestCache.set(userOwnerKey, merged);
+      this.playerBestCache.delete(guestOwnerKey);
+      await this.fs.collection("player_bests").doc(userOwnerKey).set({ byPitch: merged }, { merge: true });
+      await guestBestRef.delete();
+    }
+    for (const pitchKey of ["green", "dusty", "bouncy", "flat"]) {
+      const summaryRef = this.fs.collection("leaderboards").doc(`all_time_${pitchKey}`);
+      const doc = await summaryRef.get();
+      if (!doc.exists) continue;
+      const entries = doc.data()?.entries ?? [];
+      let changed = false;
+      const next = entries.map((e) => {
+        if (e.ownerKey !== guestOwnerKey) return e;
+        changed = true;
+        return {
+          ...e,
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...userName ? { name: userName } : {}
+        };
+      });
+      if (changed) {
+        await summaryRef.set({ entries: next, updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+        this.allTimeCache.set(pitchKey, { entries: next, fetchedAt: Date.now() });
+      }
+    }
+    const dailySnap = await this.fs.collection("dailyCompletions").where("clientId", "==", guestClientId).get();
+    for (const doc of dailySnap.docs) {
+      const data = doc.data();
+      const newDocId = `${data.dateKey}_${userOwnerKey}`;
+      await this.fs.collection("dailyCompletions").doc(newDocId).set({
+        ...data,
+        clientId: userOwnerKey,
+        isGuest: false,
+        ...userName ? { name: userName } : {}
+      });
+      if (doc.id !== newDocId) {
+        await doc.ref.delete();
+      }
+    }
+  }
 };
 var dbInstance = null;
 function getDb() {
@@ -418,6 +510,7 @@ authRouter.post("/signup", async (req, res) => {
     const name = String(req.body?.name ?? "").trim().slice(0, 24);
     const email = String(req.body?.email ?? "").trim().toLowerCase();
     const password = String(req.body?.password ?? "");
+    const clientId = String(req.body?.clientId ?? "").trim().slice(0, 64);
     if (!name) {
       res.status(400).json({ error: "Please enter your name." });
       return;
@@ -445,6 +538,9 @@ authRouter.post("/signup", async (req, res) => {
       passwordHash,
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     });
+    if (clientId) {
+      await db.claimGuestData(clientId, userId, name);
+    }
     const token = signToken({ userId, email, name });
     setAuthCookie(res, token);
     res.status(201).json({ user: { id: userId, email, name }, token });

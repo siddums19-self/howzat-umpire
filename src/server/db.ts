@@ -104,6 +104,7 @@ export interface DbAdapter {
   ): Promise<{ entries: StreakEntry[]; myBest: MyBestStreak | null }>;
   saveDailyEntry(entry: DailyEntry): Promise<boolean>;
   getDailyEntries(dateKey: string, limit: number): Promise<DailyEntry[]>;
+  claimGuestData(guestClientId: string, userId: string, userName: string): Promise<void>;
 }
 
 function sortTopStreaks(entries: StreakEntry[], limit: number): StreakEntry[] {
@@ -235,6 +236,25 @@ class InMemoryDb implements DbAdapter {
       .filter((e) => e.dateKey === dateKey)
       .sort((a, b) => a.completedAt.localeCompare(b.completedAt))
       .slice(0, limit);
+  }
+
+  async claimGuestData(guestClientId: string, userId: string, userName: string): Promise<void> {
+    const guestOwnerKey = `guest_${guestClientId}`;
+    const userOwnerKey = `user_${userId}`;
+    for (const s of this.streaks) {
+      if (s.ownerKey === guestOwnerKey) {
+        s.ownerKey = userOwnerKey;
+        s.isGuest = false;
+        if (userName) s.name = userName;
+      }
+    }
+    for (const d of this.dailies) {
+      if (d.clientId === guestClientId) {
+        d.clientId = userOwnerKey;
+        d.isGuest = false;
+        if (userName) d.name = userName;
+      }
+    }
   }
 }
 
@@ -465,6 +485,95 @@ class FirestoreDb implements DbAdapter {
       .map((d) => d.data() as DailyEntry)
       .sort((a, b) => a.completedAt.localeCompare(b.completedAt))
       .slice(0, limit);
+  }
+
+  async claimGuestData(guestClientId: string, userId: string, userName: string): Promise<void> {
+    const guestOwnerKey = `guest_${guestClientId}`;
+    const userOwnerKey = `user_${userId}`;
+
+    // 1. Transfer guest streak entries
+    const streakSnap = await this.fs
+      .collection('streaks')
+      .where('ownerKey', '==', guestOwnerKey)
+      .get();
+    if (!streakSnap.empty) {
+      const batch = this.fs.batch();
+      for (const doc of streakSnap.docs) {
+        batch.update(doc.ref, {
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...(userName ? { name: userName } : {}),
+        });
+      }
+      await batch.commit();
+    }
+
+    // 2. Transfer cached per-pitch personal bests
+    const guestBestRef = this.fs.collection('player_bests').doc(guestOwnerKey);
+    const guestBestDoc = await guestBestRef.get();
+    if (guestBestDoc.exists) {
+      const guestByPitch = (guestBestDoc.data()?.byPitch as Record<string, StreakEntry> | undefined) ?? {};
+      const userByPitch = await this.getPlayerBestMap(userOwnerKey);
+      const merged: Record<string, StreakEntry> = { ...userByPitch };
+      for (const [pitchKey, entry] of Object.entries(guestByPitch)) {
+        const claimed: StreakEntry = {
+          ...entry,
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...(userName ? { name: userName } : {}),
+        };
+        const prev = merged[pitchKey];
+        if (!prev || isBetterStreak(claimed, prev)) {
+          merged[pitchKey] = claimed;
+        }
+      }
+      this.playerBestCache.set(userOwnerKey, merged);
+      this.playerBestCache.delete(guestOwnerKey);
+      await this.fs.collection('player_bests').doc(userOwnerKey).set({ byPitch: merged }, { merge: true });
+      await guestBestRef.delete();
+    }
+
+    // 3. Update any matching guest rows in All-Time Top 10 summary docs
+    for (const pitchKey of ['green', 'dusty', 'bouncy', 'flat']) {
+      const summaryRef = this.fs.collection('leaderboards').doc(`all_time_${pitchKey}`);
+      const doc = await summaryRef.get();
+      if (!doc.exists) continue;
+      const entries = (doc.data()?.entries as StreakEntry[] | undefined) ?? [];
+      let changed = false;
+      const next = entries.map((e) => {
+        if (e.ownerKey !== guestOwnerKey) return e;
+        changed = true;
+        return {
+          ...e,
+          ownerKey: userOwnerKey,
+          isGuest: false,
+          ...(userName ? { name: userName } : {}),
+        };
+      });
+      if (changed) {
+        await summaryRef.set({ entries: next, updatedAt: new Date().toISOString() });
+        this.allTimeCache.set(pitchKey, { entries: next, fetchedAt: Date.now() });
+      }
+    }
+
+    // 4. Transfer guest daily challenge completions
+    const dailySnap = await this.fs
+      .collection('dailyCompletions')
+      .where('clientId', '==', guestClientId)
+      .get();
+    for (const doc of dailySnap.docs) {
+      const data = doc.data() as DailyEntry;
+      const newDocId = `${data.dateKey}_${userOwnerKey}`;
+      await this.fs.collection('dailyCompletions').doc(newDocId).set({
+        ...data,
+        clientId: userOwnerKey,
+        isGuest: false,
+        ...(userName ? { name: userName } : {}),
+      });
+      if (doc.id !== newDocId) {
+        await doc.ref.delete();
+      }
+    }
   }
 }
 
