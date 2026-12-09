@@ -22,8 +22,8 @@ export const BALL_CROSS_AREA = Math.PI * BALL_RADIUS * BALL_RADIUS;
 export const PHYSICS_HZ = 240;
 export const PHYSICS_DT = 1 / PHYSICS_HZ;
 
-export const DECISION_TIME_LIMIT = 4.0; // seconds
-export const FAST_DECISION_THRESHOLD = 2.0; // seconds for 5 pts
+export const DECISION_TIME_LIMIT = 3.0; // seconds
+export const FAST_DECISION_THRESHOLD = 1.5; // seconds for 5 pts
 
 export const BALL_DEAD_SPEED_THRESHOLD = 1.6; // m/s after pad impact
 export const BALL_DEAD_MIN_DELAY = 0.6; // minimum seconds after impact before ball-dead

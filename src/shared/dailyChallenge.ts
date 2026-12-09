@@ -17,7 +17,7 @@ export interface DailyChallengeSpec {
   streakMode: boolean;
   /** Max legal balls (for non-streak challenges) */
   maxBalls: number;
-  /** Optional custom decision timer override (e.g. 2.0s blitz) */
+  /** Optional custom decision timer override (e.g. 1.5s blitz) */
   decisionLimitSec?: number;
   /** For streak challenges: false = no DRS lives, true = DRS lives from ball 1 */
   drsLivesEnabled?: boolean;
@@ -123,8 +123,8 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
     () => {
       const pts = pick(rng, [40, 45, 50]);
       return {
-        title: '2-Second Blitz',
-        description: `Score ${pts}+ pts in 12 balls with a 2.0s timer from Ball 1 (Bouncy · Day)`,
+        title: '1.5-Second Blitz',
+        description: `Score ${pts}+ pts in 12 balls with a 1.5s timer from Ball 1 (Bouncy · Day)`,
         conditions: 'day',
         pitch: 'bouncy',
         format: 'limited',
@@ -132,7 +132,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         bowlerFilter: 'all',
         streakMode: false,
         maxBalls: 12,
-        decisionLimitSec: 2.0,
+        decisionLimitSec: 1.5,
         goalType: 'points',
         goalValue: pts,
       };
@@ -245,7 +245,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       const pts = pick(rng, [45, 50, 55]);
       return {
         title: 'TV Umpire Blitz',
-        description: `Score ${pts}+ pts in 12 balls with a 2.5s timer in Broadcast View (Flat · Night)`,
+        description: `Score ${pts}+ pts in 12 balls with a 2.0s timer in Broadcast View (Flat · Night)`,
         conditions: 'night',
         pitch: 'flat',
         format: 'limited',
@@ -253,7 +253,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         bowlerFilter: 'all',
         streakMode: false,
         maxBalls: 12,
-        decisionLimitSec: 2.5,
+        decisionLimitSec: 2.0,
         cameraLock: 'broadcast',
         goalType: 'points',
         goalValue: pts,
@@ -281,8 +281,8 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       };
     },
     () => ({
-      title: 'Deadeye 2.0',
-      description: 'Get 8+ correct in 9 balls with a 2.0s timer in Umpire FPV (Flat · Seamers · Max 1 wrong)',
+      title: 'Deadeye 1.5',
+      description: 'Get 8+ correct in 9 balls with a 1.5s timer in Umpire FPV (Flat · Seamers · Max 1 wrong)',
       conditions: 'day',
       pitch: 'flat',
       format: 'limited',
@@ -290,7 +290,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       bowlerFilter: 'seam',
       streakMode: false,
       maxBalls: 9,
-      decisionLimitSec: 2.0,
+      decisionLimitSec: 1.5,
       cameraLock: 'fpv',
       maxWrong: 1,
       goalType: 'correct',
@@ -336,7 +336,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       const day = pick(rng, [3, 4] as const);
       return {
         title: 'Floodlight Lifeline',
-        description: `Reach a Streak of ${target} on Day ${day} Dusty pitch at Night (2.5s timer · DRS Lives from Ball 1)`,
+        description: `Reach a Streak of ${target} on Day ${day} Dusty pitch at Night (2.0s timer · DRS Lives from Ball 1)`,
         conditions: 'night',
         pitch: 'dusty',
         format: 'test',
@@ -344,7 +344,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         bowlerFilter: 'all',
         streakMode: true,
         maxBalls: 30,
-        decisionLimitSec: 2.5,
+        decisionLimitSec: 2.0,
         drsLivesEnabled: true,
         testDay: day,
         ballAge: 'semi',
@@ -375,7 +375,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       const target = pick(rng, [7, 8]);
       return {
         title: 'Reflex Gauntlet',
-        description: `Make ${target}+ Fast Calls (<= 2.0s) in 12 balls (Bouncy · Day · LBW & Wides)`,
+        description: `Make ${target}+ Fast Calls (<= 1.5s) in 12 balls (Bouncy · Day · LBW & Wides)`,
         conditions: 'day',
         pitch: 'bouncy',
         format: 'limited',
@@ -391,7 +391,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       const pts = pick(rng, [22, 24, 26]);
       return {
         title: 'Super Over Shootout',
-        description: `Score ${pts}+ pts in 1 Over (6 balls) with a 2.0s timer & 0 mistakes (Day 1 Green · New ball)`,
+        description: `Score ${pts}+ pts in 1 Over (6 balls) with a 1.5s timer & 0 mistakes (Day 1 Green · New ball)`,
         conditions: 'overcast',
         pitch: 'green',
         format: 'limited',
@@ -399,7 +399,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         bowlerFilter: 'all',
         streakMode: false,
         maxBalls: 6,
-        decisionLimitSec: 2.0,
+        decisionLimitSec: 1.5,
         maxWrong: 0,
         testDay: 1,
         ballAge: 'new',
@@ -447,7 +447,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       const target = pick(rng, [6, 7]);
       return {
         title: 'Keeper Reflex Blitz',
-        description: `Make ${target}+ Fast Calls (<= 2.0s) in 10 balls locked to Keeper View (Max 2 wrong)`,
+        description: `Make ${target}+ Fast Calls (<= 1.5s) in 10 balls locked to Keeper View (Max 2 wrong)`,
         conditions: 'night',
         pitch: 'dusty',
         format: 'limited',
@@ -525,7 +525,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
     }),
     () => ({
       title: 'Lightning TV Umpire',
-      description: 'Make 8+ Fast Calls (<= 2.0s) in 12 balls in Broadcast View (Night · LBW & Wides · Max 2 wrong)',
+      description: 'Make 8+ Fast Calls (<= 1.5s) in 12 balls in Broadcast View (Night · LBW & Wides · Max 2 wrong)',
       conditions: 'night',
       pitch: 'bouncy',
       format: 'limited',
@@ -557,7 +557,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
     }),
     () => ({
       title: 'Midnight Sudden Death',
-      description: 'Reach a Streak of 15 at Night with 2.0s timer & no DRS Lives (Bouncy · All bowlers)',
+      description: 'Reach a Streak of 15 at Night with 1.5s timer & no DRS Lives (Bouncy · All bowlers)',
       conditions: 'night',
       pitch: 'bouncy',
       format: 'limited',
@@ -565,7 +565,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       bowlerFilter: 'all',
       streakMode: true,
       maxBalls: 30,
-      decisionLimitSec: 2.0,
+      decisionLimitSec: 1.5,
       drsLivesEnabled: false,
       goalType: 'streak',
       goalValue: 15,
@@ -607,7 +607,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
     }),
     () => ({
       title: 'Zero-Tolerance Over',
-      description: 'Score 28+ pts in 6 balls with 2.0s timer, 0 mistakes & no overturned DRS (Umpire FPV)',
+      description: 'Score 28+ pts in 6 balls with 1.5s timer, 0 mistakes & no overturned DRS (Umpire FPV)',
       conditions: 'night',
       pitch: 'bouncy',
       format: 'limited',
@@ -615,7 +615,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       bowlerFilter: 'all',
       streakMode: false,
       maxBalls: 6,
-      decisionLimitSec: 2.0,
+      decisionLimitSec: 1.5,
       cameraLock: 'fpv',
       maxWrong: 0,
       failOnOverturnedDrs: true,
@@ -640,7 +640,7 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
     }),
     () => ({
       title: 'Pure Instincts',
-      description: 'Make 9+ Fast Calls (<= 2.0s) in 12 balls in Umpire FPV (Day 3 Flat · Semi ball)',
+      description: 'Make 9+ Fast Calls (<= 1.5s) in 12 balls in Umpire FPV (Day 3 Flat · Semi ball)',
       conditions: 'day',
       pitch: 'flat',
       format: 'limited',

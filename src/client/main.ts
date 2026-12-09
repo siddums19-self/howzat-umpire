@@ -603,14 +603,14 @@ function goHome(): void {
 
 function activeDecisionLimit(): number {
   if (activeDailyChallenge?.decisionLimitSec) return activeDailyChallenge.decisionLimitSec;
-  return matchSettings.streakMode && streakLifeBurned ? 2.0 : DECISION_TIME_LIMIT;
+  return matchSettings.streakMode && streakLifeBurned ? 1.5 : DECISION_TIME_LIMIT;
 }
 
 function startDecisionTimer(): void {
   showScoringPopup = false;
   stopDecisionTimer();
   const limit = activeDecisionLimit();
-  const urgentAt = limit <= 2.0 ? 1.0 : 2.0;
+  const urgentAt = limit <= 1.5 ? 1.0 : 1.5;
   decisionTimeoutId = window.setTimeout(() => {
     if (uiState === 'deciding') submitDecision(null, limit);
   }, limit * 1000);
@@ -796,7 +796,8 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
     overrideTime !== undefined
       ? overrideTime
       : (performance.now() - decisionStartMs) / 1000;
-  if (overrideTime === undefined && rawElapsed > limit) {
+  // Allow a tiny 50ms frame/event-loop grace if the player clicked while the button was still active
+  if (overrideTime === undefined && rawElapsed > limit + 0.05) {
     submitDecision(null, limit);
     return;
   }
@@ -1024,7 +1025,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   const lifeNoteHtml = lifeEarnedThisBall
     ? `<div style="font-size:13px;font-weight:800;color:#15803d;margin-top:4px;">❤️ +1 Life Earned via DRS! (${streakLives} ${streakLives === 1 ? 'life' : 'lives'})</div>`
     : lifeBurnedThisBall
-      ? `<div style="font-size:13px;font-weight:800;color:#b45309;margin-top:4px;">💔 Life Burned! (${earnedPoints} pts · ${streakLives} left · 2.0s timer active · Points multiplier reset to 1x)</div>`
+      ? `<div style="font-size:13px;font-weight:800;color:#b45309;margin-top:4px;">💔 Life Burned! (${earnedPoints} pts · ${streakLives} left · 1.5s timer active · Points multiplier reset to 1x)</div>`
       : '';
 
   lastResultHtml = `
@@ -1220,7 +1221,7 @@ function scoringPopupHtml(): string {
       : 'Quick Play';
   const streakLine = matchSettings.streakMode
     ? `<li><strong>Streak Multiplier:</strong> Up to <strong>3x</strong> (+0.5x every 3 correct).</li>
-       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+       <li><strong>DRS Lives:</strong> After streak <strong>10</strong>, each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time). Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>1.5s</strong> (5 pts/call) for the rest of the run.</li>
        <li><strong>Overturned DRS:</strong> Ends your streak immediately.</li>
        <li><strong>Crash Recovery:</strong> Streaks of <strong>${MIN_RESUME_STREAK}+</strong> can be resumed <strong>once</strong> per run from the Home screen if your browser reloads.</li>`
     : '';
@@ -1347,7 +1348,7 @@ function renderHud(caption = ''): void {
           <p style="font-size:13px;margin:0 0 8px 0;opacity:0.9;">From the next ball, <strong>DRS Lives</strong> are active:</p>
           <ul style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.45;">
             <li>Each successful DRS (excluding <em>Umpire's call</em>) awards <strong>+1 life</strong> (max <strong>1</strong> life at a time).</li>
-            <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>2.0s</strong> (5 pts/call) for the rest of the run.</li>
+            <li>Burning a life deducts <strong>10 pts</strong>, saves your streak, resets points multiplier to <strong>1x</strong>, and locks timer to <strong>1.5s</strong> (5 pts/call) for the rest of the run.</li>
             <li><strong>Overturned DRS</strong> ends your streak immediately without using lives.</li>
           </ul>
           <button id="btn-close-streak10" class="btn btn-primary" style="width:100%;padding:8px 14px;font-size:14px;">OK</button>
@@ -1624,7 +1625,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>` : ''}${shownLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? shownFastCorrect : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>${shownLifeBurned ? ' | <strong>⚡2.0s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}${speedText}</div>
+        <div><span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>` : ''}${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? shownFastCorrect : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} | <span style="white-space:nowrap;">DRS:&nbsp;${shownDrsLeft}/1</span></div>
         ${camButtons}
       </div>

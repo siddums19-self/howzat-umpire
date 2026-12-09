@@ -22,8 +22,8 @@ export interface ReviewResult {
 
 /**
  * Computes points for an umpire's decision (Section 10, with review adjustments):
- * - Correct within first 2.0s: 5 points; between 2.0s and 4.0s: 3 points
- * - Wrong or no decision in 4.0s: 0 points
+ * - Correct within first 1.5s: 5 points; between 1.5s and 3.0s: 3 points
+ * - Wrong or no decision in 3.0s: 0 points
  * - On UMPIRES_CALL, either OUT or NOT_OUT counts as correct.
  * - Reviewed and the decision stands (incl. umpire's call): +2 extra.
  * - Reviewed and the decision is overturned: -2 (the decision was wrong).

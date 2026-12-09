@@ -42,11 +42,11 @@ describe('lbw_wides mode', () => {
   });
 
   it('scores WIDE and FAIR calls and skips DRS on non-body-hit deliveries', () => {
-    const resWide = scoreDecision('WIDE', 2.0, 'WIDE');
+    const resWide = scoreDecision('WIDE', 1.5, 'WIDE');
     expect(resWide.correct).toBe(true);
     expect(resWide.points).toBe(5);
 
-    const resWrongFair = scoreDecision('FAIR', 2.0, 'WIDE');
+    const resWrongFair = scoreDecision('FAIR', 1.5, 'WIDE');
     expect(resWrongFair.correct).toBe(false);
     expect(resWrongFair.points).toBe(0);
 
