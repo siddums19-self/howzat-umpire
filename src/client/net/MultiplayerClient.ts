@@ -80,6 +80,11 @@ export class MultiplayerClient {
     this.send({ type: 'decision', ballIndex, decision, decisionTime });
   }
 
+  /** Notify server that the decision replay for `ballIndex` has finished. */
+  public sendReplayDone(ballIndex: number): void {
+    this.send({ type: 'replay_done', ballIndex });
+  }
+
   /** "Bowl next": this umpire is ready for the ball after `ballIndex`. */
   public sendReadyNext(ballIndex: number): void {
     this.send({ type: 'ready_next', ballIndex });

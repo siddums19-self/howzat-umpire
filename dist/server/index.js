@@ -2040,6 +2040,7 @@ function scoreDecision(decision, decisionTimeSec, truth, review = null) {
 
 // src/server/ws/MultiplayerServer.ts
 var OVER_DEADLINE_MS = 6e4;
+var WIDE_EXTRA_TIME_MS = 1e4;
 var SOLO_LOBBY_TIMEOUT_MS = 9e4;
 var TEAM_JOIN_AUTO_START_MS = 75e3;
 var WS_HEARTBEAT_INTERVAL_MS = 25e3;
@@ -2254,6 +2255,20 @@ var MultiplayerServer = class {
       this.startMatch(room);
       return;
     }
+    if (type === "replay_done") {
+      const ref = this.clientRoom.get(ws);
+      if (!ref) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room || room.state !== "playing") return;
+      const player = room.players.find((p) => p.id === ref.playerId);
+      if (!player || player.overDone) return;
+      const cur = room.overDeliveries[player.overCursor];
+      if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+      if (player.answeredBallIndex === cur.ballIndex) {
+        this.applyWideExtraTime(room, cur);
+      }
+      return;
+    }
     if (type === "ready_next") {
       const ref = this.clientRoom.get(ws);
       if (!ref) return;
@@ -2263,6 +2278,7 @@ var MultiplayerServer = class {
       if (!player || player.overDone) return;
       const cur = room.overDeliveries[player.overCursor];
       if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+      this.applyWideExtraTime(room, cur);
       player.overCursor++;
       if (player.overCursor < room.overDeliveries.length) {
         this.sendBallToPlayer(room, player, room.overDeliveries[player.overCursor]);
@@ -2554,8 +2570,7 @@ var MultiplayerServer = class {
         legalCount++;
       }
     }
-    const wideCount = room.overDeliveries.filter((d) => d.verdict.truth === "WIDE").length;
-    const overMs = OVER_DEADLINE_MS + wideCount * 1e4;
+    const overMs = OVER_DEADLINE_MS;
     room.overDeadlineAt = Date.now() + overMs;
     room.overTimer = setTimeout(() => this.finishOver(room), overMs);
     this.clearBotTimers(room);
@@ -2590,6 +2605,19 @@ var MultiplayerServer = class {
         this.sendBallToPlayer(room, p, room.overDeliveries[0]);
       }
     }
+  }
+  applyWideExtraTime(room, delivery) {
+    if (delivery.verdict.truth !== "WIDE" || delivery.wideTimeAdded) return;
+    if (room.state !== "playing" || room.overDeadlineAt <= 0) return;
+    delivery.wideTimeAdded = true;
+    room.overDeadlineAt += WIDE_EXTRA_TIME_MS;
+    clearTimeout(room.overTimer);
+    const remainingMs = Math.max(0, room.overDeadlineAt - Date.now());
+    room.overTimer = setTimeout(() => this.finishOver(room), remainingMs);
+    this.broadcast(room, {
+      type: "over_deadline",
+      overDeadlineAt: room.overDeadlineAt
+    });
   }
   clearBotTimers(room) {
     if (room.botTimers) {

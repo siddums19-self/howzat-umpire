@@ -29,6 +29,8 @@ interface RoomPlayer extends MpPlayerSummary {
 
 /** 60-second deadline for each over in multiplayer. */
 const OVER_DEADLINE_MS = 60_000;
+/** Extra time added to the over clock after a wide delivery replay finishes. */
+const WIDE_EXTRA_TIME_MS = 10_000;
 /** 90-second wait for a 2nd player to join a private room. */
 const SOLO_LOBBY_TIMEOUT_MS = 90_000;
 /** 75-second auto-start countdown once at least 2 players are in a private room. */
@@ -50,6 +52,7 @@ interface OverDelivery {
   target: LbwTruth;
   verdict: LbwVerdict;
   switchNotice: boolean;
+  wideTimeAdded?: boolean;
 }
 
 interface Room {
@@ -304,6 +307,21 @@ export class MultiplayerServer {
       return;
     }
 
+    if (type === 'replay_done') {
+      const ref = this.clientRoom.get(ws);
+      if (!ref) return;
+      const room = this.rooms.get(ref.roomCode);
+      if (!room || room.state !== 'playing') return;
+      const player = room.players.find((p) => p.id === ref.playerId);
+      if (!player || player.overDone) return;
+      const cur = room.overDeliveries[player.overCursor];
+      if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+      if (player.answeredBallIndex === cur.ballIndex) {
+        this.applyWideExtraTime(room, cur);
+      }
+      return;
+    }
+
     if (type === 'ready_next') {
       const ref = this.clientRoom.get(ws);
       if (!ref) return;
@@ -313,6 +331,7 @@ export class MultiplayerServer {
       if (!player || player.overDone) return;
       const cur = room.overDeliveries[player.overCursor];
       if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+      this.applyWideExtraTime(room, cur);
       player.overCursor++;
       if (player.overCursor < room.overDeliveries.length) {
         this.sendBallToPlayer(room, player, room.overDeliveries[player.overCursor]);
@@ -629,8 +648,7 @@ export class MultiplayerServer {
       }
     }
 
-    const wideCount = room.overDeliveries.filter((d) => d.verdict.truth === 'WIDE').length;
-    const overMs = OVER_DEADLINE_MS + wideCount * 10_000;
+    const overMs = OVER_DEADLINE_MS;
     room.overDeadlineAt = Date.now() + overMs;
     room.overTimer = setTimeout(() => this.finishOver(room), overMs);
     this.clearBotTimers(room);
@@ -666,6 +684,20 @@ export class MultiplayerServer {
         this.sendBallToPlayer(room, p, room.overDeliveries[0]);
       }
     }
+  }
+
+  private applyWideExtraTime(room: Room, delivery: OverDelivery): void {
+    if (delivery.verdict.truth !== 'WIDE' || delivery.wideTimeAdded) return;
+    if (room.state !== 'playing' || room.overDeadlineAt <= 0) return;
+    delivery.wideTimeAdded = true;
+    room.overDeadlineAt += WIDE_EXTRA_TIME_MS;
+    clearTimeout(room.overTimer);
+    const remainingMs = Math.max(0, room.overDeadlineAt - Date.now());
+    room.overTimer = setTimeout(() => this.finishOver(room), remainingMs);
+    this.broadcast(room, {
+      type: 'over_deadline',
+      overDeadlineAt: room.overDeadlineAt,
+    });
   }
 
   private clearBotTimers(room: Room): void {

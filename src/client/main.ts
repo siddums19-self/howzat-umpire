@@ -1051,6 +1051,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       if (mpActive) {
         uiState = 'result';
         mpVisiblePlayers = mpPlayers;
+        mpClient?.sendReplayDone(mpBallIndex);
         startMpNextCountdown();
         renderHud();
       } else {
