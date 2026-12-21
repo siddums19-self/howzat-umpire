@@ -18,6 +18,9 @@ export type ShotType =
   | 'flick_miss'
   | 'drive_miss'
   | 'sweep_miss'
+  | 'slog_sweep_miss'
+  | 'reverse_sweep_miss'
+  | 'pull_miss'
   | 'no_shot';
 
 export type PitchingZone = 'in_line' | 'outside_off' | 'outside_leg' | 'full_toss';

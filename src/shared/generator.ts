@@ -384,14 +384,16 @@ function solveForTarget(ctx: {
   if (notOutReason === 'missing_high') lengthKey = bowler.isSpinner ? 'back_of_length' : rng() < 0.5 ? 'back_of_length' : 'short';
   else if (lengthKey === 'short' && (targetTruth !== 'NOT_OUT')) lengthKey = 'back_of_length';
 
-  // The batsman's shot suits the length
+  // The batsman's shot suits the length (synced across difficulties and independent of verdict)
   const frontShots: ShotType[] = bowler.isSpinner
-    ? ['forward_defence', 'sweep_miss', 'flick_miss', 'drive_miss', 'no_shot']
+    ? ['forward_defence', 'sweep_miss', 'slog_sweep_miss', 'reverse_sweep_miss', 'flick_miss', 'drive_miss', 'no_shot']
     : ['forward_defence', 'drive_miss', 'flick_miss', 'no_shot'];
   const goodShots: ShotType[] = bowler.isSpinner
-    ? ['forward_defence', 'back_defence', 'sweep_miss', 'flick_miss', 'no_shot']
-    : ['forward_defence', 'back_defence', 'flick_miss', 'no_shot'];
-  const backShots: ShotType[] = ['back_defence', 'flick_miss', 'no_shot'];
+    ? ['forward_defence', 'back_defence', 'sweep_miss', 'slog_sweep_miss', 'reverse_sweep_miss', 'flick_miss', 'no_shot']
+    : ['forward_defence', 'back_defence', 'flick_miss', 'pull_miss', 'no_shot'];
+  const backShots: ShotType[] = bowler.isSpinner
+    ? ['back_defence', 'flick_miss', 'no_shot']
+    : ['back_defence', 'pull_miss', 'flick_miss', 'no_shot'];
   let shot: ShotType = pick(
     rng,
     lengthKey === 'yorker' ? backShots : lengthKey === 'full' ? frontShots : lengthKey === 'good' ? goodShots : backShots
@@ -463,9 +465,15 @@ function solveForTarget(ctx: {
   };
 
   let padZ =
-    shot === 'forward_defence' || shot === 'drive_miss' || shot === 'sweep_miss'
+    shot === 'forward_defence' ||
+    shot === 'drive_miss' ||
+    shot === 'sweep_miss' ||
+    shot === 'slog_sweep_miss' ||
+    shot === 'reverse_sweep_miss'
       ? randRange(rng, 1.65, 2.05)
-      : randRange(rng, 1.15, 1.5);
+      : shot === 'flick_miss'
+        ? randRange(rng, 1.45, 1.75)
+        : randRange(rng, 1.15, 1.5);
 
   const marginPad = difficulty === 'easy' ? BALL_DIAMETER + 0.025 : 0.025;
 

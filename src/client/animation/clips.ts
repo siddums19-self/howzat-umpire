@@ -83,18 +83,19 @@ const IMPACT: Record<ShotType, Pose> = {
   }),
   flick_miss: variant(BAT_STANCE, {
     ...FRONT_FOOT_BASE,
-    hipsPos: [0.24, 0.83, 0.02],
-    hips: [0.12, 0.85, 0],
-    spine: [0.25, 0.3, 0],
-    chest: [0.12, 0.25, 0],
-    neck: [0.1, 0.0, 0],
-    head: [0.34, 0.05, 0],
-    footL: [0.68, 0, 0.04, 0.5],
-    batGrip: [0.62, 0.98, 0.5],
-    batTip: [0.55, -0.75, -0.1],
-    batFace: [0.55, 0, -0.8],
-    poleL: [0.6, 0.4, -0.6],
-    poleR: [-0.2, -1, 0.4],
+    hipsPos: [0.28, 0.8, 0.08],
+    hips: [0.16, 0.45, 0],
+    spine: [0.26, 0.18, -0.04],
+    chest: [0.14, 0.16, -0.03],
+    neck: [0.1, 0.2, 0],
+    head: [0.34, 0.28, 0],
+    footL: [0.72, 0, 0.14, 0.55],
+    footR: [-0.28, 0, 0.08, 0.1],
+    batGrip: [0.64, 0.84, 0.14],
+    batTip: [0.42, -0.42, -0.68],
+    batFace: [0.35, -0.25, -0.9],
+    poleL: [0.75, 0.45, -0.5],
+    poleR: [-0.15, -0.95, 0.45],
   }),
   drive_miss: variant(BAT_STANCE, {
     ...FRONT_FOOT_BASE,
@@ -112,19 +113,64 @@ const IMPACT: Record<ShotType, Pose> = {
     poleR: [-0.1, -1, 0.5],
   }),
   sweep_miss: variant(BAT_STANCE, {
-    hipsPos: [0.18, 0.58, 0.06],
-    hips: [0.35, 0.65, 0],
-    spine: [0.4, 0.15, 0],
-    chest: [0.15, 0.1, 0],
-    neck: [0.1, 0.25, 0],
-    head: [0.28, 0.35, 0],
-    footL: [0.78, 0, 0.14, 0.6],
-    footR: [-0.4, 0, 0.0, 0.1],
-    batGrip: [0.74, 0.56, 0.38],
-    batTip: [0.3, -0.25, 0.92],
-    batFace: [0.5, -0.85, 0],
-    poleL: [0.8, 0.6, -0.3],
-    poleR: [0, -1, 0.4],
+    hipsPos: [0.16, 0.48, 0.12],
+    hips: [0.38, 0.42, 0],
+    spine: [0.42, 0.12, -0.04],
+    chest: [0.18, 0.1, -0.04],
+    neck: [0.1, 0.3, 0],
+    head: [0.28, 0.42, 0],
+    footL: [0.78, 0, 0.18, 0.58],
+    footR: [-0.34, 0.02, 0.04, 0.08],
+    batGrip: [0.58, 0.58, 0.14],
+    batTip: [0.65, -0.22, -0.72],
+    batFace: [0.4, -0.88, -0.2],
+    poleL: [0.82, 0.55, -0.35],
+    poleR: [0, -0.95, 0.45],
+  }),
+  slog_sweep_miss: variant(BAT_STANCE, {
+    hipsPos: [0.2, 0.46, 0.14],
+    hips: [0.42, 0.52, 0],
+    spine: [0.38, 0.16, -0.06],
+    chest: [0.16, 0.14, -0.04],
+    neck: [0.08, 0.25, 0],
+    head: [0.26, 0.36, 0],
+    footL: [0.82, 0, 0.2, 0.62],
+    footR: [-0.36, 0.02, 0.06, 0.12],
+    batGrip: [0.58, 0.72, 0.12],
+    batTip: [0.58, 0.22, -0.78],
+    batFace: [0.4, -0.1, -0.9],
+    poleL: [0.78, 0.6, -0.35],
+    poleR: [-0.1, -0.9, 0.5],
+  }),
+  reverse_sweep_miss: variant(BAT_STANCE, {
+    hipsPos: [0.14, 0.5, 0.1],
+    hips: [0.36, 0.32, 0],
+    spine: [0.38, -0.12, 0.04],
+    chest: [0.18, -0.14, 0.04],
+    neck: [0.1, 0.45, 0],
+    head: [0.28, 0.58, 0],
+    footL: [0.74, 0, 0.14, 0.52],
+    footR: [-0.34, 0.02, 0.04, 0.08],
+    batGrip: [0.56, 0.62, 0.18],
+    batTip: [0.52, -0.14, 0.84],
+    batFace: [0.42, -0.82, 0.38],
+    poleL: [0.65, 0.45, 0.45],
+    poleR: [-0.35, -0.9, -0.25],
+  }),
+  pull_miss: variant(BAT_STANCE, {
+    hipsPos: [-0.14, 0.88, 0.12],
+    hips: [0.08, 0.52, 0],
+    spine: [0.1, 0.22, -0.04],
+    chest: [0.06, 0.18, -0.03],
+    neck: [0.06, 0.24, 0],
+    head: [0.26, 0.32, 0],
+    footR: [-0.36, 0, 0.16, 0.18],
+    footL: [0.26, 0, 0.08, 0.65],
+    batGrip: [0.26, 1.06, 0.12],
+    batTip: [0.54, 0.06, -0.84],
+    batFace: [0.35, -0.45, -0.82],
+    poleL: [0.75, 0.4, -0.5],
+    poleR: [-0.2, -0.85, 0.45],
   }),
   no_shot: variant(BAT_STANCE, {
     ...FRONT_FOOT_BASE,
@@ -145,11 +191,12 @@ const IMPACT: Record<ShotType, Pose> = {
 
 const FOLLOW: Partial<Record<ShotType, Pose>> = {
   flick_miss: variant(IMPACT.flick_miss, {
-    hips: [0.12, 1.1, 0],
-    spine: [0.22, 0.35, 0],
-    batGrip: [0.55, 1.18, -0.12],
-    batTip: [0.7, -0.25, -0.65],
-    batFace: [0, -0.3, -1],
+    hips: [0.12, 0.62, 0],
+    spine: [0.2, 0.22, -0.04],
+    chest: [0.1, 0.2, -0.03],
+    batGrip: [0.58, 1.12, -0.04],
+    batTip: [0.52, 0.12, -0.84],
+    batFace: [-0.25, -0.3, -0.92],
   }),
   drive_miss: variant(IMPACT.drive_miss, {
     hips: [0.12, 0.75, 0],
@@ -162,14 +209,62 @@ const FOLLOW: Partial<Record<ShotType, Pose>> = {
     poleR: [0, -0.5, 1],
   }),
   sweep_miss: variant(IMPACT.sweep_miss, {
-    hips: [0.35, 0.9, 0],
-    batGrip: [0.8, 0.62, -0.12],
-    batTip: [0.35, -0.1, -0.93],
-    batFace: [0.4, -0.9, 0],
+    hips: [0.35, 0.56, 0],
+    spine: [0.36, 0.18, -0.05],
+    batGrip: [0.54, 0.68, -0.02],
+    batTip: [-0.08, -0.05, -0.99],
+    batFace: [0.2, -0.92, -0.3],
+  }),
+  slog_sweep_miss: variant(IMPACT.slog_sweep_miss, {
+    hips: [0.32, 0.62, 0],
+    spine: [0.24, 0.22, -0.06],
+    chest: [0.08, 0.2, -0.04],
+    batGrip: [0.46, 1.1, -0.04],
+    batTip: [-0.42, 0.62, -0.66],
+    batFace: [-0.3, -0.3, -0.9],
+  }),
+  reverse_sweep_miss: variant(IMPACT.reverse_sweep_miss, {
+    hips: [0.34, 0.22, 0],
+    spine: [0.34, -0.22, 0.04],
+    chest: [0.16, -0.22, 0.04],
+    batGrip: [0.52, 0.7, 0.24],
+    batTip: [0.05, 0.1, 0.99],
+    batFace: [0.25, -0.85, 0.45],
+  }),
+  pull_miss: variant(IMPACT.pull_miss, {
+    hips: [0.08, 0.66, 0],
+    spine: [0.12, 0.26, -0.04],
+    chest: [0.06, 0.24, -0.03],
+    batGrip: [0.22, 1.14, -0.04],
+    batTip: [-0.36, 0.25, -0.9],
+    batFace: [-0.25, -0.35, -0.9],
   }),
 };
 
-export const FRONT_FOOT_SHOTS: ShotType[] = ['forward_defence', 'flick_miss', 'drive_miss', 'sweep_miss', 'no_shot'];
+export const FRONT_FOOT_SHOTS: ShotType[] = [
+  'forward_defence',
+  'flick_miss',
+  'drive_miss',
+  'sweep_miss',
+  'slog_sweep_miss',
+  'reverse_sweep_miss',
+  'no_shot',
+];
+
+export const BACK_FOOT_SHOTS: ShotType[] = ['back_defence', 'pull_miss'];
+
+export function isBackFootShot(shot: ShotType): boolean {
+  return BACK_FOOT_SHOTS.includes(shot);
+}
+
+/** Shots played with a horizontal or closed-face cross-bat swing. */
+export const CROSS_BAT_SHOTS: ShotType[] = [
+  'flick_miss',
+  'sweep_miss',
+  'slog_sweep_miss',
+  'reverse_sweep_miss',
+  'pull_miss',
+];
 
 /** Impact pose (used to align the struck pad with the ball). */
 export function batImpactPose(shot: ShotType): Pose {
@@ -179,7 +274,7 @@ export function batImpactPose(shot: ShotType): Pose {
 /** Shot clip in time relative to pad impact. */
 export function buildShotClip(shot: ShotType): Clip {
   const impact = IMPACT[shot];
-  const backFoot = shot === 'back_defence';
+  const backFoot = isBackFootShot(shot);
 
   const lift = lerpPose(BAT_READY, impact, 0.45, new Float32Array(POSE_SIZE));
   if (backFoot) {
@@ -189,8 +284,6 @@ export function buildShotClip(shot: ShotType): Clip {
     lift[C.footL + 1] = 0.14;
     lift[C.hipsPos + 1] = Math.min(BAT_READY[C.hipsPos + 1], impact[C.hipsPos + 1]) + 0.04;
   }
-  // Straight-bat downswing: the bat stays in a vertical plane (toe up at the top of
-  // the backlift, toe trailing below the hands as they come down), not swung flat.
   const setBat = (p: Pose, grip: number[], tip: number[], face: number[]) => {
     for (let i = 0; i < 3; i++) {
       p[C.batGrip + i] = grip[i];
@@ -199,17 +292,42 @@ export function buildShotClip(shot: ShotType): Clip {
     }
   };
   const ig = [impact[C.batGrip], impact[C.batGrip + 1], impact[C.batGrip + 2]];
-  if (shot !== 'no_shot') {
-    setBat(lift, [-0.06 + ig[0] * 0.15, 1.16, 0.27], [-0.32, 0.9, 0.18], [0.2, -0.3, 1]);
-  }
   const land = lerpPose(lift, impact, 0.78, new Float32Array(POSE_SIZE));
-  if (shot !== 'no_shot' && shot !== 'sweep_miss') {
-    setBat(
-      land,
-      [ig[0] * 0.75, Math.max(ig[1], 0.95) + 0.08, ig[2]],
-      [-0.75, -0.6, 0.0],
-      [0.6, -0.2, 0.6]
-    );
+
+  // Cross-bat shots swing across the line early (by `land` -> `impact` -> `follow`);
+  // straight-bat shots keep the bat in a vertical plane during the downswing.
+  switch (shot) {
+    case 'flick_miss':
+      setBat(lift, [0.12, 1.12, 0.34], [-0.15, 0.85, 0.45], [0.4, -0.2, -0.9]);
+      setBat(land, [0.54, 0.9, 0.38], [0.45, -0.58, 0.42], [0.55, -0.15, -0.82]);
+      break;
+    case 'sweep_miss':
+      setBat(lift, [0.18, 1.02, 0.4], [-0.25, 0.55, 0.8], [0.55, -0.65, -0.5]);
+      setBat(land, [0.5, 0.68, 0.38], [0.22, -0.08, 0.96], [0.5, -0.82, -0.2]);
+      break;
+    case 'slog_sweep_miss':
+      setBat(lift, [0.05, 0.9, 0.42], [-0.45, 0.2, 0.86], [0.7, -0.45, -0.5]);
+      setBat(land, [0.5, 0.68, 0.38], [0.5, -0.25, 0.82], [0.65, -0.35, -0.65]);
+      break;
+    case 'reverse_sweep_miss':
+      setBat(lift, [0.18, 0.94, 0.06], [-0.28, 0.55, -0.78], [0.5, -0.6, 0.6]);
+      setBat(land, [0.42, 0.66, 0.14], [0.3, -0.15, -0.94], [0.45, -0.78, 0.4]);
+      break;
+    case 'pull_miss':
+      setBat(lift, [-0.12, 1.24, 0.32], [-0.38, 0.82, 0.42], [0.3, -0.3, -0.9]);
+      setBat(land, [0.18, 1.12, 0.34], [0.32, -0.02, 0.94], [0.45, -0.4, -0.8]);
+      break;
+    case 'no_shot':
+      break;
+    default:
+      setBat(lift, [-0.06 + ig[0] * 0.15, 1.16, 0.27], [-0.32, 0.9, 0.18], [0.2, -0.3, 1]);
+      setBat(
+        land,
+        [ig[0] * 0.75, Math.max(ig[1], 0.95) + 0.08, ig[2]],
+        [-0.75, -0.6, 0.0],
+        [0.6, -0.2, 0.6]
+      );
+      break;
   }
   // planted foot is fully down at landing
   const foot = backFoot ? C.footR : C.footL;
