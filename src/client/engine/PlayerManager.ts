@@ -373,8 +373,7 @@ export class PlayerManager {
       this.strideOffset.set(dx, 0, dz).applyAxisAngle(UP, -bat.root.rotation.y);
       if (bat.mirrored) this.strideOffset.x = -this.strideOffset.x;
       this.strideOffset.x = THREE.MathUtils.clamp(this.strideOffset.x, -0.6, 0.6);
-      // Keep the batsman anchored tight around the stumps rather than drifting far leg-side
-      this.strideOffset.z = THREE.MathUtils.clamp(this.strideOffset.z, -0.36, 0.42);
+      this.strideOffset.z = THREE.MathUtils.clamp(this.strideOffset.z, -0.55, 0.55);
     }
     // Faint edges: bring the inside edge of the bat close to the line of the ball
     this.batEdgeShift = params.batFirst ? -0.15 : params.batAfterPad ? -0.1 : 0;
@@ -542,16 +541,15 @@ export class PlayerManager {
       const ox = this.strideOffset.x * w;
       const oz = this.strideOffset.z * w;
       const backFoot = isBackFootShot(this.params!.shot);
-      const kBack = backFoot ? 0.85 : 0.25;
-      const kHipZ = backFoot ? 0.9 : 0.65;
+      const kBack = backFoot ? 1 : 0.45;
       out[C.hipsPos] += ox;
-      out[C.hipsPos + 2] += oz * kHipZ;
+      out[C.hipsPos + 2] += oz;
       out[C.footL] += ox;
       out[C.footL + 2] += oz;
       out[C.footR] += ox * kBack;
       out[C.footR + 2] += oz * kBack;
       out[C.batGrip] += ox;
-      out[C.batGrip + 2] += oz * kHipZ + this.batEdgeShift * smoothstep((ti + 0.25) / 0.2);
+      out[C.batGrip + 2] += oz + this.batEdgeShift * smoothstep((ti + 0.25) / 0.2);
     }
     this.batsman.applyPose(out);
   }
