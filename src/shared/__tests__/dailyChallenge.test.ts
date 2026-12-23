@@ -45,4 +45,42 @@ describe('dailyChallenge', () => {
       expect(['day', 'night', 'overcast']).toContain(a.conditions);
     }
   });
+
+  it('cycles through all 30 regular and 24 hand-picked challenges with zero overlap or back-to-back repeats', () => {
+    const regularTitles: string[] = [];
+    const hpTitles: string[] = [];
+    const allDays: string[] = [];
+    const start = Date.UTC(2026, 0, 1);
+
+    for (let i = 0; i < 400; i++) {
+      const dateKey = new Date(start + i * 86_400_000).toISOString().slice(0, 10);
+      const dayOfMonth = Number(dateKey.slice(8, 10));
+      const spec = getDailyChallenge(dateKey);
+      allDays.push(spec.title);
+      if (i > 0) {
+        expect(spec.title).not.toBe(allDays[i - 1]);
+      }
+      if (dayOfMonth % 5 === 0 && dayOfMonth >= 5 && dayOfMonth <= 30) {
+        hpTitles.push(spec.title);
+      } else {
+        regularTitles.push(spec.title);
+      }
+    }
+
+    const firstRegCycle = new Set(regularTitles.slice(0, 30));
+    const secondRegCycle = new Set(regularTitles.slice(30, 60));
+    const firstHpCycle = new Set(hpTitles.slice(0, 24));
+
+    expect(firstRegCycle.size).toBe(30);
+    expect(secondRegCycle.size).toBe(30);
+    expect(firstHpCycle.size).toBe(24);
+    // Strict separation between regular and hand-picked pools
+    for (const title of firstHpCycle) {
+      expect(firstRegCycle.has(title)).toBe(false);
+    }
+    // No repeat across the regular cycle boundary
+    expect(regularTitles[30]).not.toBe(regularTitles[29]);
+    // No repeat across the hand-picked cycle boundary
+    expect(hpTitles[24]).not.toBe(hpTitles[23]);
+  });
 });

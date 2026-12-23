@@ -75,10 +75,82 @@ function pick<T>(rng: () => number, items: T[]): T {
   return items[Math.floor(rng() * items.length)];
 }
 
+/** Deterministic Fisher-Yates shuffle of [0..n-1]. */
+function buildShuffleOrder(n: number, seed: number): number[] {
+  const order = Array.from({ length: n }, (_, i) => i);
+  const r = mulberry32(seed);
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
+
+function isHandpickedDayOfMonth(dayOfMonth: number): boolean {
+  return dayOfMonth % 5 === 0 && dayOfMonth >= 5 && dayOfMonth <= 30;
+}
+
+/**
+ * Counts how many regular and hand-picked daily challenges occurred between
+ * 2026-01-01 and `dateKey` (0-based sequential index for the matching pool).
+ */
+function sequentialSlotIndex(dateKey: string): { isHandpicked: boolean; index: number } {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const isHandpicked = isHandpickedDayOfMonth(d);
+  const epochMs = Date.UTC(2026, 0, 1);
+  const targetMs = Date.UTC(y, m - 1, d);
+
+  if (targetMs >= epochMs) {
+    let hpCount = 0;
+    let regCount = 0;
+    let curY = 2026;
+    let curM = 1;
+    while (curY < y || (curY === y && curM < m)) {
+      const dim = new Date(Date.UTC(curY, curM, 0)).getUTCDate();
+      const monthHp = dim >= 30 ? 6 : 5;
+      hpCount += monthHp;
+      regCount += dim - monthHp;
+      curM++;
+      if (curM > 12) {
+        curM = 1;
+        curY++;
+      }
+    }
+    const prevHpInMonth = Math.min(6, Math.floor((d - 1) / 5));
+    const prevRegInMonth = d - 1 - prevHpInMonth;
+    return {
+      isHandpicked,
+      index: isHandpicked ? hpCount + prevHpInMonth : regCount + prevRegInMonth,
+    };
+  }
+
+  // Fallback for dates before 2026-01-01: keep deterministic negative-safe indexing
+  const daysBack = Math.round((epochMs - targetMs) / 86_400_000);
+  return { isHandpicked, index: Math.abs(daysBack) };
+}
+
+/**
+ * Deals every challenge index once per cycle before reshuffling, and guards the
+ * cycle boundary so the first challenge of a new cycle never repeats the last.
+ */
+function pickFromShuffleBag(poolSize: number, slotIndex: number, salt: number): number {
+  const cycle = Math.floor(slotIndex / poolSize);
+  const pos = slotIndex % poolSize;
+  const order = buildShuffleOrder(poolSize, hashSeed(salt, cycle));
+  if (cycle > 0 && poolSize > 1) {
+    const prevOrder = buildShuffleOrder(poolSize, hashSeed(salt, cycle - 1));
+    if (order[0] === prevOrder[poolSize - 1]) {
+      [order[0], order[1]] = [order[1], order[0]];
+    }
+  }
+  return order[pos];
+}
+
 export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChallengeSpec {
   const baseSeed = dateKeyToSeed(dateKey);
   const rng = mulberry32(hashSeed(baseSeed, 99));
 
+  // 30 unique regular daily challenges (no overlap with hand-picked showcase pool)
   const builders: Array<() => Omit<DailyChallengeSpec, 'dateKey' | 'seed'>> = [
     () => {
       const balls = pick(rng, [12, 15]);
@@ -372,21 +444,269 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       };
     },
     () => {
-      const target = pick(rng, [7, 8]);
+      const pts = pick(rng, [50, 55, 60]);
       return {
-        title: 'Reflex Gauntlet',
-        description: `Make ${target}+ Fast Calls (<= 1.5s) in 12 balls (Bouncy · Day · LBW & Wides)`,
+        title: 'Morning Seam Test',
+        description: `Score ${pts}+ pts in 12 balls vs Right-Arm Seamers on Day 1 Green (New ball · Overcast · Max 2 wrong)`,
+        conditions: 'overcast',
+        pitch: 'green',
+        format: 'test',
+        callMode: 'lbw_only',
+        bowlerFilter: 'seam',
+        bowlerArmFilter: 'right',
+        streakMode: false,
+        maxBalls: 12,
+        maxWrong: 2,
+        testDay: 1,
+        ballAge: 'new',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => {
+      const maxW = pick(rng, [1, 2]);
+      return {
+        title: 'Left-Arm Angle',
+        description: `Get ${12 - maxW}+ correct in 12 balls vs Left-Arm Seamers (Bouncy · LBW & Wides · Max ${maxW} wrong)`,
         conditions: 'day',
         pitch: 'bouncy',
+        format: 'limited',
+        callMode: 'lbw_wides',
+        bowlerFilter: 'seam',
+        bowlerArmFilter: 'left',
+        streakMode: false,
+        maxBalls: 12,
+        maxWrong: maxW,
+        goalType: 'correct',
+        goalValue: 12 - maxW,
+      };
+    },
+    () => {
+      const pts = pick(rng, [50, 55, 60]);
+      return {
+        title: 'Twilight Turners',
+        description: `Score ${pts}+ pts in 12 balls vs Right-Arm Spinners at Night (Day 3 Dusty · Semi ball)`,
+        conditions: 'night',
+        pitch: 'dusty',
+        format: 'test',
+        callMode: 'lbw_only',
+        bowlerFilter: 'spin',
+        bowlerArmFilter: 'right',
+        streakMode: false,
+        maxBalls: 12,
+        testDay: 3,
+        ballAge: 'semi',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => {
+      const target = pick(rng, [7, 8]);
+      return {
+        title: 'Flat Track Speed',
+        description: `Make ${target}+ Fast Calls (<= 1.5s) in 12 balls with a 2.0s timer (Flat · Day · LBW & Wides)`,
+        conditions: 'day',
+        pitch: 'flat',
         format: 'limited',
         callMode: 'lbw_wides',
         bowlerFilter: 'all',
         streakMode: false,
         maxBalls: 12,
+        decisionLimitSec: 2.0,
         goalType: 'fastCalls',
         goalValue: target,
       };
     },
+    () => {
+      const target = pick(rng, [10, 11, 12]);
+      return {
+        title: 'High Bounce Survival',
+        description: `Reach a Streak of ${target} on a Day 1 Bouncy pitch (New ball · Seamers · Overcast · No lives)`,
+        conditions: 'overcast',
+        pitch: 'bouncy',
+        format: 'test',
+        callMode: 'lbw_only',
+        bowlerFilter: 'seam',
+        streakMode: true,
+        maxBalls: 30,
+        drsLivesEnabled: false,
+        testDay: 1,
+        ballAge: 'new',
+        goalType: 'streak',
+        goalValue: target,
+      };
+    },
+    () => {
+      const maxW = pick(rng, [1, 2]);
+      return {
+        title: 'Right-Arm Spin Puzzle',
+        description: `Get ${10 - maxW}+ correct in 10 balls vs Right-Arm Spinners in Keeper View (Day 4 Dusty · Old ball · Max ${maxW} wrong)`,
+        conditions: 'day',
+        pitch: 'dusty',
+        format: 'limited',
+        callMode: 'lbw_only',
+        bowlerFilter: 'spin',
+        bowlerArmFilter: 'right',
+        streakMode: false,
+        maxBalls: 10,
+        cameraLock: 'keeper',
+        maxWrong: maxW,
+        testDay: 4,
+        ballAge: 'old',
+        goalType: 'correct',
+        goalValue: 10 - maxW,
+      };
+    },
+    () => ({
+      title: 'Short Sharp Spell',
+      description: 'Get 5+ correct in 6 balls vs Seamers on Day 2 Green pitch (New ball · LBW & Wides · Max 1 wrong)',
+      conditions: 'day',
+      pitch: 'green',
+      format: 'test',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'seam',
+      streakMode: false,
+      maxBalls: 6,
+      maxWrong: 1,
+      testDay: 2,
+      ballAge: 'new',
+      goalType: 'correct',
+      goalValue: 5,
+    }),
+    () => {
+      const pts = pick(rng, [65, 70]);
+      return {
+        title: 'Wide Line Watcher',
+        description: `Score ${pts}+ pts in 15 balls locked to Broadcast View (Flat · Night · LBW & Wides)`,
+        conditions: 'night',
+        pitch: 'flat',
+        format: 'limited',
+        callMode: 'lbw_wides',
+        bowlerFilter: 'all',
+        streakMode: false,
+        maxBalls: 15,
+        cameraLock: 'broadcast',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => {
+      const goal = pick(rng, [12, 13]);
+      return {
+        title: 'Day 3 Wear & Tear',
+        description: `Get ${goal}+ correct in 15 balls on a Day 3 Dusty pitch (Semi ball · LBW & Wides · Max 2 wrong)`,
+        conditions: 'day',
+        pitch: 'dusty',
+        format: 'test',
+        callMode: 'lbw_wides',
+        bowlerFilter: 'all',
+        streakMode: false,
+        maxBalls: 15,
+        maxWrong: 2,
+        testDay: 3,
+        ballAge: 'semi',
+        goalType: 'correct',
+        goalValue: goal,
+      };
+    },
+    () => {
+      const pts = pick(rng, [50, 55]);
+      return {
+        title: 'Late-Afternoon Drift',
+        description: `Score ${pts}+ pts in 12 balls vs Left-Arm Spinners on Day 4 Dusty (Overcast · Old ball)`,
+        conditions: 'overcast',
+        pitch: 'dusty',
+        format: 'test',
+        callMode: 'lbw_only',
+        bowlerFilter: 'spin',
+        bowlerArmFilter: 'left',
+        streakMode: false,
+        maxBalls: 12,
+        testDay: 4,
+        ballAge: 'old',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => {
+      const target = pick(rng, [10, 12]);
+      return {
+        title: 'Sudden-Death Quickfire',
+        description: `Reach a Streak of ${target} at Night with a 2.0s timer (Flat · No DRS Lives)`,
+        conditions: 'night',
+        pitch: 'flat',
+        format: 'limited',
+        callMode: 'lbw_only',
+        bowlerFilter: 'all',
+        streakMode: true,
+        maxBalls: 30,
+        decisionLimitSec: 2.0,
+        drsLivesEnabled: false,
+        goalType: 'streak',
+        goalValue: target,
+      };
+    },
+    () => {
+      const pts = pick(rng, [50, 55]);
+      return {
+        title: 'Bouncy Keeper Watch',
+        description: `Score ${pts}+ pts in 12 balls in Keeper View on a Day 2 Bouncy pitch (Semi ball · Max 2 wrong)`,
+        conditions: 'day',
+        pitch: 'bouncy',
+        format: 'test',
+        callMode: 'lbw_wides',
+        bowlerFilter: 'all',
+        streakMode: false,
+        maxBalls: 12,
+        cameraLock: 'keeper',
+        maxWrong: 2,
+        testDay: 2,
+        ballAge: 'semi',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => {
+      const pts = pick(rng, [75, 80]);
+      return {
+        title: 'Overcast Swing Marathon',
+        description: `Score ${pts}+ pts in 18 balls vs Seamers on Day 1 Green (New ball · Overcast · Max 2 wrong)`,
+        conditions: 'overcast',
+        pitch: 'green',
+        format: 'test',
+        callMode: 'lbw_only',
+        bowlerFilter: 'seam',
+        streakMode: false,
+        maxBalls: 18,
+        maxWrong: 2,
+        testDay: 1,
+        ballAge: 'new',
+        goalType: 'points',
+        goalValue: pts,
+      };
+    },
+    () => ({
+      title: "Umpire's Pressure Test",
+      description: 'Get 8+ correct in 10 balls vs Left-Arm Seamers in Umpire FPV (Night · Day 2 Green · New ball · Max 2 wrong)',
+      conditions: 'night',
+      pitch: 'green',
+      format: 'test',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'seam',
+      bowlerArmFilter: 'left',
+      streakMode: false,
+      maxBalls: 10,
+      cameraLock: 'fpv',
+      maxWrong: 2,
+      testDay: 2,
+      ballAge: 'new',
+      goalType: 'correct',
+      goalValue: 8,
+    }),
+  ];
+
+  // 24 elite hand-picked showcase challenges for 5th, 10th, 15th, 20th, 25th, 30th (strictly separate from regular pool)
+  const handpickedBuilders: Array<() => Omit<DailyChallengeSpec, 'dateKey' | 'seed'>> = [
     () => {
       const pts = pick(rng, [22, 24, 26]);
       return {
@@ -407,22 +727,6 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         goalValue: pts,
       };
     },
-    () => ({
-      title: 'No-Mercy DRS',
-      description: 'Get 10+ correct in 12 balls on a Day 3 Dusty pitch — any overturned DRS fails immediately',
-      conditions: 'day',
-      pitch: 'dusty',
-      format: 'test',
-      callMode: 'lbw_only',
-      bowlerFilter: 'all',
-      streakMode: false,
-      maxBalls: 12,
-      testDay: 3,
-      ballAge: 'semi',
-      failOnOverturnedDrs: true,
-      goalType: 'correct',
-      goalValue: 10,
-    }),
     () => {
       const pts = pick(rng, [50, 55, 60]);
       return {
@@ -443,6 +747,38 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
         goalValue: pts,
       };
     },
+    () => {
+      const target = pick(rng, [7, 8]);
+      return {
+        title: 'Reflex Gauntlet',
+        description: `Make ${target}+ Fast Calls (<= 1.5s) in 12 balls (Bouncy · Day · LBW & Wides)`,
+        conditions: 'day',
+        pitch: 'bouncy',
+        format: 'limited',
+        callMode: 'lbw_wides',
+        bowlerFilter: 'all',
+        streakMode: false,
+        maxBalls: 12,
+        goalType: 'fastCalls',
+        goalValue: target,
+      };
+    },
+    () => ({
+      title: 'No-Mercy DRS',
+      description: 'Get 10+ correct in 12 balls on a Day 3 Dusty pitch — any overturned DRS fails immediately',
+      conditions: 'day',
+      pitch: 'dusty',
+      format: 'test',
+      callMode: 'lbw_only',
+      bowlerFilter: 'all',
+      streakMode: false,
+      maxBalls: 12,
+      testDay: 3,
+      ballAge: 'semi',
+      failOnOverturnedDrs: true,
+      goalType: 'correct',
+      goalValue: 10,
+    }),
     () => {
       const target = pick(rng, [6, 7]);
       return {
@@ -479,16 +815,6 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       goalType: 'correct',
       goalValue: 9,
     }),
-  ];
-
-  // 18 elite hand-picked showcase challenges for 5th, 10th, 15th, 20th, 25th, 30th (non-regularly picked)
-  const handpickedBuilders: Array<() => Omit<DailyChallengeSpec, 'dateKey' | 'seed'>> = [
-    builders[17], // Super Over Shootout
-    builders[19], // Left-Arm Rough
-    builders[16], // Reflex Gauntlet
-    builders[18], // No-Mercy DRS
-    builders[20], // Keeper Reflex Blitz
-    builders[21], // Broadcast Zero-Error
     () => ({
       title: 'Ashes Morning Session',
       description: 'Reach a Streak of 14 on Day 1 Green pitch (New ball · Overcast · Umpire FPV · No lives)',
@@ -689,16 +1015,115 @@ export function getDailyChallenge(dateKey: string = getIstDateKey()): DailyChall
       goalType: 'correct',
       goalValue: 14,
     }),
+    () => ({
+      title: 'Golden Arm Gauntlet',
+      description: 'Get 11+ correct in 12 balls vs Left-Arm Seamers (Day 1 Green · New ball · Max 1 wrong · No overturned DRS)',
+      conditions: 'overcast',
+      pitch: 'green',
+      format: 'test',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'seam',
+      bowlerArmFilter: 'left',
+      streakMode: false,
+      maxBalls: 12,
+      maxWrong: 1,
+      failOnOverturnedDrs: true,
+      testDay: 1,
+      ballAge: 'new',
+      goalType: 'correct',
+      goalValue: 11,
+    }),
+    () => ({
+      title: 'Fifth-Day Dustbowl',
+      description: 'Reach a Streak of 16 on Day 5 Dusty pitch (Old ball · Spinners · Umpire FPV · No lives)',
+      conditions: 'day',
+      pitch: 'dusty',
+      format: 'test',
+      callMode: 'lbw_only',
+      bowlerFilter: 'spin',
+      streakMode: true,
+      maxBalls: 30,
+      cameraLock: 'fpv',
+      drsLivesEnabled: false,
+      testDay: 5,
+      ballAge: 'old',
+      goalType: 'streak',
+      goalValue: 16,
+    }),
+    () => ({
+      title: 'Two-Second Broadcast',
+      description: 'Score 60+ pts in 12 balls in Broadcast View with a 2.0s timer (Night · Bouncy · Max 1 wrong)',
+      conditions: 'night',
+      pitch: 'bouncy',
+      format: 'limited',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'all',
+      streakMode: false,
+      maxBalls: 12,
+      decisionLimitSec: 2.0,
+      cameraLock: 'broadcast',
+      maxWrong: 1,
+      goalType: 'points',
+      goalValue: 60,
+    }),
+    () => ({
+      title: 'Night Spinner Siege',
+      description: 'Score 70+ pts in 15 balls vs Right-Arm Spinners at Night (Day 5 Dusty · Old ball · Max 2 wrong · No overturned DRS)',
+      conditions: 'night',
+      pitch: 'dusty',
+      format: 'test',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'spin',
+      bowlerArmFilter: 'right',
+      streakMode: false,
+      maxBalls: 15,
+      maxWrong: 2,
+      failOnOverturnedDrs: true,
+      testDay: 5,
+      ballAge: 'old',
+      goalType: 'points',
+      goalValue: 70,
+    }),
+    () => ({
+      title: 'Speedster Super Over',
+      description: 'Make 6 Fast Calls (<= 1.5s) in 6 balls vs Right-Arm Seamers (Day · Bouncy · Umpire FPV · 0 wrong)',
+      conditions: 'day',
+      pitch: 'bouncy',
+      format: 'limited',
+      callMode: 'lbw_only',
+      bowlerFilter: 'seam',
+      bowlerArmFilter: 'right',
+      streakMode: false,
+      maxBalls: 6,
+      decisionLimitSec: 1.5,
+      cameraLock: 'fpv',
+      maxWrong: 0,
+      goalType: 'fastCalls',
+      goalValue: 6,
+    }),
+    () => ({
+      title: 'Elite Panel Audit',
+      description: 'Get 17+ correct in 18 balls (Day 3 Flat · Overcast · LBW & Wides · Max 1 wrong · No overturned DRS)',
+      conditions: 'overcast',
+      pitch: 'flat',
+      format: 'test',
+      callMode: 'lbw_wides',
+      bowlerFilter: 'all',
+      streakMode: false,
+      maxBalls: 18,
+      maxWrong: 1,
+      failOnOverturnedDrs: true,
+      testDay: 3,
+      ballAge: 'semi',
+      goalType: 'correct',
+      goalValue: 17,
+    }),
   ];
 
-  // Hand-picked showcase challenges on the 5th, 10th, 15th, 20th, 25th, and 30th (non-regularly chosen)
-  const dayOfMonth = Number(dateKey.slice(8, 10));
-  const isHandpickedDay = dayOfMonth % 5 === 0 && dayOfMonth >= 5 && dayOfMonth <= 30;
-  const hpRng = mulberry32(hashSeed(baseSeed, 555));
-
-  const chosenBuilder = isHandpickedDay
-    ? handpickedBuilders[Math.floor(hpRng() * handpickedBuilders.length)]
-    : builders[Math.floor(rng() * builders.length)];
+  const { isHandpicked, index } = sequentialSlotIndex(dateKey);
+  const chosenBuilder = isHandpicked
+    ? handpickedBuilders[pickFromShuffleBag(handpickedBuilders.length, index, 0x53484f57)]
+    : builders[pickFromShuffleBag(builders.length, index, 0x484f575a)];
   return {
     dateKey,
     seed: hashSeed(baseSeed, 12345),
