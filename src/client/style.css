@@ -662,11 +662,12 @@ body,
   .hud-pill { padding: 6px 10px; font-size: 12px; }
 }
 
-/* Landscape: keep Bowl/Next in the bottom-right corner so the held replay view
-   (stumps, ball at the stumps) stays visible in the middle of the screen. */
+/* Landscape: align Bowl/Next and bottom actions centered with the decision buttons. */
 @media (orientation: landscape) {
-  #btn-bowl {
-    margin: 0 0 0 auto;
+  .bottom-actions {
+    margin: 0 auto;
+    width: 100%;
+    justify-content: center;
   }
 }
 
@@ -729,7 +730,7 @@ body,
   justify-content: center;
   gap: 10px;
   align-items: center;
-  margin-left: auto;
+  margin: 0 auto;
   max-width: 100%;
 }
 .bottom-actions-pair {
