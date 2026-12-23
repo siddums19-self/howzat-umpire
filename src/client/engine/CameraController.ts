@@ -89,10 +89,10 @@ export class CameraController {
         break;
       }
       case 'broadcast':
-        // high, static, telephoto behind the bowler's arm
-        this.setFov(15);
-        this.camera.position.set(0.9, 9.5, PITCH_LENGTH + 36);
-        this.camera.lookAt(0, 0.9, 3.0);
+        // high, straight-on TV telephoto behind the bowler's end
+        this.setFov(13);
+        this.camera.position.set(0, 8.0, PITCH_LENGTH + 45);
+        this.camera.lookAt(0, 0.85, 1.0);
         break;
       case 'keeper': {
         this.src.getKeeperEye(this.eye, this.target);
