@@ -150,6 +150,7 @@ export class MenuOverlay {
   private mpError = '';
   private mpPlayerName = '';
   private mpStep: 'choice' | 'join' | 'create' = 'choice';
+  private mpCreateMode: 'overs' | 'time_attack' = 'overs';
   private mpRandomStartAt: number | null = null;
   private mpRandomTimer = 0;
 
@@ -1262,6 +1263,19 @@ export class MenuOverlay {
           <input class="form-input" id="mp-create-code" maxlength="10" placeholder="Leave blank to auto-generate" style="text-transform:uppercase;" />
         </div>
         <div class="menu-grid">
+          <select class="form-select" id="mp-mode">
+            <option value="overs" ${this.mpCreateMode === 'overs' ? 'selected' : ''}>Mode: Overs</option>
+            <option value="time_attack" ${this.mpCreateMode === 'time_attack' ? 'selected' : ''}>Mode: Time Attack</option>
+          </select>
+          ${
+            this.mpCreateMode === 'time_attack'
+              ? `<select class="form-select" id="mp-duration">
+                  <option value="3" selected>3 Minutes</option><option value="5">5 Minutes</option>
+                </select>`
+              : `<select class="form-select" id="mp-overs">
+                  <option value="1">1 Over</option><option value="3" selected>3 Overs</option><option value="5">5 Overs</option>
+                </select>`
+          }
           <select class="form-select" id="mp-format">
             <option value="test">Test</option><option value="limited">Limited</option>
           </select>
@@ -1274,13 +1288,15 @@ export class MenuOverlay {
           <select class="form-select" id="mp-calls">
             <option value="lbw_wides" selected>LBW and Wides</option><option value="lbw_only">LBW Only</option>
           </select>
-          <select class="form-select" id="mp-overs">
-            <option value="1">1 Over</option><option value="3" selected>3 Overs</option><option value="5">5 Overs</option>
-          </select>
           <select class="form-select" id="mp-cam">
             <option value="fpv">Umpire FPV</option><option value="broadcast">Broadcast</option><option value="keeper">Keeper</option>
           </select>
         </div>
+        ${
+          this.mpCreateMode === 'time_attack'
+            ? `<p class="menu-sub" style="margin:6px 0 0;font-size:11.5px;opacity:0.85;">Score the most points in the window · Same overs &amp; bowlers for all · 0.5x replay · Manual Next · Fixed clock (no bonus time for DRS/wides) · Wrong = 0 pts, DRS overturned = -2 pts, DRS stands = +2 pts.</p>`
+            : `<p class="menu-sub" style="margin:6px 0 0;font-size:11.5px;opacity:0.85;">Same fixed overs for all · 60s per over (+10s/wide, +3s/DRS) · Unfinished balls = 0 pts · 0.4x replay · 3s auto next · 4s break between overs · Wrong = 0 pts, DRS overturned = -2 pts, DRS stands = +2 pts.</p>`
+        }
         <button class="menu-btn" id="btn-mp-create">Create Room</button>
         <button class="menu-btn secondary" id="btn-mp-step-back">Back</button>
       </div>
@@ -1289,6 +1305,10 @@ export class MenuOverlay {
     const createCodeInput = document.getElementById('mp-create-code') as HTMLInputElement | null;
     createCodeInput?.addEventListener('input', () => {
       createCodeInput.value = normalizeRoomCode(createCodeInput.value);
+    });
+    document.getElementById('mp-mode')?.addEventListener('change', (e) => {
+      this.mpCreateMode = (e.target as HTMLSelectElement).value === 'time_attack' ? 'time_attack' : 'overs';
+      this.render();
     });
 
     document.getElementById('btn-mp-create')?.addEventListener('click', async () => {
@@ -1300,13 +1320,16 @@ export class MenuOverlay {
         return;
       }
       await this.ensureMpClient();
+      const mode = this.mpCreateMode;
       const settings: MpRoomSettings = {
         conditions: (document.getElementById('mp-cond') as HTMLSelectElement).value as Conditions,
         pitch: (document.getElementById('mp-pitch') as HTMLSelectElement).value as PitchType,
         format: (document.getElementById('mp-format') as HTMLSelectElement).value as MatchFormat,
-        overs: Number((document.getElementById('mp-overs') as HTMLSelectElement).value) as 1 | 3 | 5,
+        overs: mode === 'time_attack' ? 3 : (Number((document.getElementById('mp-overs') as HTMLSelectElement).value) as 1 | 3 | 5),
         camera: (document.getElementById('mp-cam') as HTMLSelectElement).value as CameraView,
         callMode: (document.getElementById('mp-calls') as HTMLSelectElement).value as CallMode,
+        mode,
+        durationMin: mode === 'time_attack' ? (Number((document.getElementById('mp-duration') as HTMLSelectElement).value) as 3 | 5) : undefined,
       };
       this.mpClient?.createRoom(settings, this.mpPlayerName, customCode || undefined);
     });

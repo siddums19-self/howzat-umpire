@@ -65,6 +65,7 @@ export class GameScene {
   private deadTriggered = false;
   private lastFootstepAt = 0;
   private replayDuration = 2.6;
+  private replaySpeed = 0.4;
   private onReplayComplete?: () => void;
 
   private currentConditions: Conditions = 'day';
@@ -316,13 +317,14 @@ export class GameScene {
     }
   }
 
-  public startReplay(verdict: LbwVerdict, onComplete: () => void): void {
+  public startReplay(verdict: LbwVerdict, onComplete: () => void, replaySpeed = 0.4): void {
     if (!this.currentSim || !this.currentParams) {
       onComplete();
       return;
     }
     this.phase = 'replay';
     this.phaseElapsed = 0;
+    this.replaySpeed = replaySpeed;
     this.onReplayComplete = onComplete;
     this.ballMesh.visible = true;
     // Replay is always Umpire FPV: show the keeper again, re-run the action without appeals
@@ -334,8 +336,8 @@ export class GameScene {
     this.replayVerdict = verdict;
     this.stumpsHit = false;
     this.stadium.resetStumps();
-    // slow motion (0.4x) from release until the ball crosses the stumps, then a short hold
-    this.replayDuration = Math.max(2.0, this.replayVis.endTime / 0.4 + 1.1);
+    // slow motion (0.4x normally, 0.5x in Time Attack) from release until the ball crosses the stumps, then a short hold
+    this.replayDuration = Math.max(2.0, this.replayVis.endTime / this.replaySpeed + 1.1);
     // ghost the batsman so the ball's path behind the pad is visible
     this.players.setBatsmanOpacity(rMode === 'lbw' ? 0.35 : 1.0);
   }
@@ -377,7 +379,7 @@ export class GameScene {
     const isReplay = this.phase === 'replay';
 
     if (isReplay && this.currentSim) {
-      const slowT = Math.min(this.replayVis.endTime, this.phaseElapsed * 0.4);
+      const slowT = Math.min(this.replayVis.endTime, this.phaseElapsed * this.replaySpeed);
       if (slowT <= this.currentSim.impactTime) this.sampleTrajectory(this.currentSim.samples, slowT, this.tmpVec);
       else this.sampleTrajectory(this.currentSim.predictedSamples, slowT, this.tmpVec);
       this.ballMesh.position.copy(this.tmpVec);
@@ -388,7 +390,7 @@ export class GameScene {
         this.audio.playStumpsHit();
       }
       this.players.update(slowT);
-      this.cameraCtrl.update(nowMs, true, Math.min(1, (this.phaseElapsed * 0.4) / Math.max(0.1, this.replayVis.endTime)), dt);
+      this.cameraCtrl.update(nowMs, true, Math.min(1, (this.phaseElapsed * this.replaySpeed) / Math.max(0.1, this.replayVis.endTime)), dt);
       this.updateBowlerClearance(dt);
       if (this.phaseElapsed >= this.replayDuration) {
         this.phase = 'result';

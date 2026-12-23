@@ -11,6 +11,8 @@ export interface MpPlayerSummary {
   totalDecisionTime: number;
 }
 
+export type MpGameMode = 'overs' | 'time_attack';
+
 export interface MpRoomSettings {
   conditions: Conditions;
   pitch: PitchType;
@@ -18,6 +20,10 @@ export interface MpRoomSettings {
   overs: 1 | 3 | 5;
   camera: CameraView;
   callMode?: CallMode;
+  /** Default 'overs'. 'time_attack' is available in private rooms only. */
+  mode?: MpGameMode;
+  /** Time Attack window in minutes (3 or 5). */
+  durationMin?: 3 | 5;
 }
 
 export function normalizeRoomCode(raw: string): string {

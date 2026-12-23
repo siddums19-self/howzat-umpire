@@ -90,12 +90,22 @@ let currentVerdict: LbwVerdict | null = null;
 let sideSwitchNotice = '';
 
 let mpActive = false;
+let mpMode: 'overs' | 'time_attack' = 'overs';
+let mpMatchDeadlineAt = 0;
+let mpMatchEndPending = false;
 let mpClient: MultiplayerClient | null = null;
 /** Multiplayer "Bowl next": auto after this countdown once the replay has finished. */
 const MP_NEXT_BALL_SEC = 3;
 let mpNextDeadline = 0;
 let mpNextTimer = 0;
 let mpWaitingOthers = false;
+
+function formatClockMmSs(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 function clearMpNextCountdown(): void {
   window.clearInterval(mpNextTimer);
@@ -104,6 +114,9 @@ function clearMpNextCountdown(): void {
 }
 
 function mpNextLabel(): string {
+  if (mpMode === 'time_attack') {
+    return mpMatchEndPending ? 'Final standings' : 'Next';
+  }
   const last = mpBallIndex >= matchSettings.overs * 6;
   if (mpWaitingOthers) return 'Waiting for the other umpires…';
   const left = Math.max(0, Math.ceil((mpNextDeadline - performance.now()) / 1000));
@@ -112,6 +125,7 @@ function mpNextLabel(): string {
 
 function startMpNextCountdown(): void {
   clearMpNextCountdown();
+  if (mpMode === 'time_attack') return; // Manual Next in Time Attack
   mpNextDeadline = performance.now() + MP_NEXT_BALL_SEC * 1000;
   mpNextTimer = window.setInterval(() => {
     if (performance.now() >= mpNextDeadline) {
@@ -125,8 +139,16 @@ function startMpNextCountdown(): void {
 
 function mpReadyNext(): void {
   if (mpWaitingOthers || !mpClient) return;
+  if (mpMode === 'time_attack' && mpMatchEndPending) {
+    mpMatchEndPending = false;
+    window.clearInterval(mpOverTimer);
+    mpOverTimer = 0;
+    uiState = 'match_over';
+    renderHud();
+    return;
+  }
   window.clearInterval(mpNextTimer);
-  mpWaitingOthers = true;
+  if (mpMode !== 'time_attack') mpWaitingOthers = true;
   mpClient.sendReadyNext(mpBallIndex);
   renderHud();
 }
@@ -322,6 +344,9 @@ const menu = new MenuOverlay(
     onEnterMultiplayerLobby: (client, lobby) => {
       audio.unlock();
       mpActive = true;
+      mpMode = lobby.settings.mode === 'time_attack' ? 'time_attack' : 'overs';
+      mpMatchDeadlineAt = 0;
+      mpMatchEndPending = false;
       mpClient = client;
       mpLobby = lobby;
       mpRoomCode = lobby.code;
@@ -357,6 +382,9 @@ const menu = new MenuOverlay(
       clearMpNextCountdown();
       mpBallIndex = 0;
       mpOverDeadlineAt = 0;
+      mpMode = settings.mode === 'time_attack' ? 'time_attack' : 'overs';
+      mpMatchDeadlineAt = 0;
+      mpMatchEndPending = false;
       if (mpLobby?.code) mpRoomCode = mpLobby.code;
       mpMyId = menu.getMpMyId();
       mpLobby = null;
@@ -383,21 +411,31 @@ const menu = new MenuOverlay(
       (client as unknown as { onMessage: (m: Record<string, unknown>) => void }).onMessage = (msg) => {
         const t = String(msg.type ?? '');
         if (t === 'ball_start') {
+          if (mpMode === 'time_attack' && mpMatchEndPending) return;
           clearMpNextCountdown();
           window.clearInterval(mpOverBreakTimer);
           mpOverBreakTimer = 0;
           mpNextOverAt = 0;
           stopDecisionTimer();
           mpOverDeadlineAt = Number(msg.overDeadlineAt ?? mpOverDeadlineAt);
-          if (!mpOverTimer && mpOverDeadlineAt > 0) {
+          if (typeof msg.matchDeadlineAt === 'number' && msg.matchDeadlineAt > 0) {
+            const skew = typeof msg.serverNow === 'number' ? msg.serverNow - Date.now() : 0;
+            mpMatchDeadlineAt = msg.matchDeadlineAt - skew;
+          }
+          if (!mpOverTimer && (mpMode === 'time_attack' ? mpMatchDeadlineAt > 0 : mpOverDeadlineAt > 0)) {
             mpOverTimer = window.setInterval(() => {
               if (mpActive && uiState !== 'match_over' && uiState !== 'mp_lobby') {
-                const el = document.getElementById('mp-over-rem');
-                const rem = Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000));
-                if (el) el.textContent = `${rem}s`;
-                if (uiState === 'mp_waiting_over') renderHud();
+                if (mpMode === 'time_attack') {
+                  const el = document.getElementById('mp-time-rem');
+                  if (el) el.textContent = formatClockMmSs(mpMatchDeadlineAt - Date.now());
+                } else {
+                  const el = document.getElementById('mp-over-rem');
+                  const rem = Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000));
+                  if (el) el.textContent = `${rem}s`;
+                  if (uiState === 'mp_waiting_over') renderHud();
+                }
               }
-            }, 1000);
+            }, 250);
           }
           mpBallIndex = Number(msg.ballIndex);
           currentOver = Number(msg.over);
@@ -471,6 +509,18 @@ const menu = new MenuOverlay(
           mpOverBreakTimer = 0;
           mpNextOverAt = 0;
           mpStandings = (msg.standings as MpPlayerSummary[]) ?? [];
+          // In Time Attack, if the user already chose a decision (playing DRS intro / replay),
+          // finish that replay to declare the result & points before showing final standings.
+          if (mpMode === 'time_attack' && (uiState === 'drs_intro' || uiState === 'replay')) {
+            mpMatchEndPending = true;
+            renderHud();
+            return;
+          }
+          if (mpMode === 'time_attack' && (uiState === 'bowling' || uiState === 'appeal' || uiState === 'deciding')) {
+            stopDecisionTimer();
+            scene.abortToIdle();
+          }
+          mpMatchEndPending = false;
           uiState = 'match_over';
           renderHud();
         }
@@ -561,6 +611,9 @@ function leaveMatch(): void {
     mpClient?.close();
     mpClient = null;
     mpActive = false;
+    mpMode = 'overs';
+    mpMatchDeadlineAt = 0;
+    mpMatchEndPending = false;
   }
   scene.abortToIdle();
   uiState = 'ready';
@@ -1050,7 +1103,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
       audio.playResultStinger(res.correct);
       if (mpActive) {
         uiState = 'result';
-        mpVisiblePlayers = mpPlayers;
+        mpVisiblePlayers = mpMatchEndPending && mpStandings.length > 0 ? mpStandings : mpPlayers;
         mpClient?.sendReplayDone(mpBallIndex);
         startMpNextCountdown();
         renderHud();
@@ -1071,7 +1124,7 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
         }
         renderHud();
       }
-    });
+    }, mpActive && mpMode === 'time_attack' ? 0.5 : 0.4);
   };
 
   if (drs.reviewed) {
@@ -1297,7 +1350,7 @@ function renderHud(caption = ''): void {
     centerHtml = `
       <div class="result-card" style="min-width:290px;pointer-events:auto;">
         <div style="font-size:20px;font-weight:900;margin-bottom:4px;">Room: ${mpLobby.code}</div>
-        <div style="font-size:12px;opacity:0.8;margin-bottom:8px;">Share code · ${activePlayers.length}/8 players</div>
+        <div style="font-size:12px;opacity:0.8;margin-bottom:8px;">${mpLobby.settings.mode === 'time_attack' ? `⏱ Time Attack (${mpLobby.settings.durationMin === 5 ? 5 : 3} min) · ` : ''}Share code · ${activePlayers.length}/8 players</div>
         <div style="text-align:left;margin-bottom:6px;">${pList}</div>
         ${lobbyToggleBtn}
         <div style="font-size:13px;font-weight:700;color:${activePlayers.length < 2 ? '#b45309' : '#15803d'};">${timerMsg}</div>
@@ -1626,7 +1679,7 @@ function renderHud(caption = ''): void {
   hud.innerHTML = `
     <div class="hud-top">
       <div class="hud-pill hud-stats">
-        <div><span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>` : ''}${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? shownFastCorrect : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}${speedText}</div>
+        <div>${mpActive && mpMode === 'time_attack' ? `<span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-time-rem">${mpMatchDeadlineAt > 0 ? formatClockMmSs(mpMatchDeadlineAt - Date.now()) : '--:--'}</span></span> | <span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span>` : `<span style="white-space:nowrap;"><strong>Pts:</strong>&nbsp;${shownPoints}</span> | ${activeDailyChallenge ? (activeDailyChallenge.goalType === 'streak' ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}/${activeDailyChallenge.goalValue}</span>${activeDailyChallenge.drsLivesEnabled ? ` | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>` : ''}${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>${activeDailyChallenge.goalType === 'fastCalls' ? 'Fast' : 'Goal'}:</strong>&nbsp;${activeDailyChallenge.goalType === 'points' ? shownPoints : activeDailyChallenge.goalType === 'fastCalls' ? shownFastCorrect : shownCorrect}/${activeDailyChallenge.goalValue}</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>${activeDailyChallenge.maxWrong !== undefined ? ` | <span style="white-space:nowrap;"><strong>Wrong:</strong>&nbsp;${Math.max(0, shownJudged - shownCorrect)}/${activeDailyChallenge.maxWrong}</span>` : ''}`) : matchSettings.streakMode ? `<span style="white-space:nowrap;"><strong>Streak:</strong>&nbsp;${shownStreak}</span> | <span style="white-space:nowrap;"><strong>❤️:</strong>&nbsp;${shownLives}</span>${shownLifeBurned ? ' | <strong>⚡1.5s</strong>' : ''}` : `<span style="white-space:nowrap;"><strong>Over:</strong>&nbsp;${currentOver}/${matchSettings.overs}</span> | <span style="white-space:nowrap;"><strong>Acc:</strong>&nbsp;${accuracy}%</span> | <span style="white-space:nowrap;"><strong>Left:</strong>&nbsp;${ballsRemaining}</span>`}${mpActive && mpOverDeadlineAt > 0 && uiState !== 'mp_lobby' && uiState !== 'mp_over_break' && uiState !== 'match_over' ? ` | <span style="white-space:nowrap;"><strong>Time:</strong>&nbsp;<span id="mp-over-rem">${Math.max(0, Math.ceil((mpOverDeadlineAt - Date.now()) / 1000))}s</span></span>` : ''}`}${speedText}</div>
         <div style="font-size:12px;opacity:0.8;">${bowlerText} | <span style="white-space:nowrap;">DRS:&nbsp;${shownDrsLeft}/1</span></div>
         ${camButtons}
       </div>

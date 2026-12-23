@@ -22,8 +22,10 @@ interface RoomPlayer extends MpPlayerSummary {
   botAccuracy?: number;
   botReactionSec?: number;
   answeredBallIndex: number;
-  /** Index into room.overDeliveries for this player's current ball in the over. */
+  /** Index into the player's current over deliveries. */
   overCursor: number;
+  /** Used in Time Attack so each player advances through shared cached overs at their own pace. */
+  currentOver: number;
   overDone: boolean;
 }
 
@@ -55,6 +57,12 @@ interface OverDelivery {
   wideTimeAdded?: boolean;
 }
 
+interface CachedOver {
+  overNum: number;
+  plan: OverPlan;
+  deliveries: OverDelivery[];
+}
+
 interface Room {
   code: string;
   isPrivate: boolean;
@@ -69,6 +77,10 @@ interface Room {
   overDeliveries: OverDelivery[];
   overDeadlineAt: number;
   overTimer?: NodeJS.Timeout;
+  /** Time Attack mode: global fixed match deadline and lazy shared over cache. */
+  matchDeadlineAt: number;
+  matchTimer?: NodeJS.Timeout;
+  overCache: Map<number, CachedOver>;
   botTimers?: NodeJS.Timeout[];
   soloTimer?: NodeJS.Timeout;
   autoStartTimer?: NodeJS.Timeout;
@@ -204,6 +216,8 @@ export class MultiplayerServer {
         return;
       }
       const code = rawCode || generateRoomCode();
+      const mode = s.mode === 'time_attack' ? 'time_attack' : 'overs';
+      const durationMin: 3 | 5 = s.durationMin === 5 ? 5 : 3;
       const settings: MpRoomSettings = {
         conditions: s.conditions ?? 'day',
         pitch: s.pitch ?? 'flat',
@@ -211,6 +225,8 @@ export class MultiplayerServer {
         overs: s.overs ?? 3,
         camera: s.camera ?? 'fpv',
         callMode: s.callMode ?? 'lbw_wides',
+        mode,
+        durationMin: mode === 'time_attack' ? durationMin : undefined,
       };
       const host: RoomPlayer = {
         id: userId,
@@ -225,6 +241,7 @@ export class MultiplayerServer {
         drsState: createInitialDrsState(),
         answeredBallIndex: 0,
         overCursor: 0,
+        currentOver: 1,
         overDone: false,
       };
       const room: Room = {
@@ -240,6 +257,8 @@ export class MultiplayerServer {
         overPlan: null,
         overDeliveries: [],
         overDeadlineAt: 0,
+        matchDeadlineAt: 0,
+        overCache: new Map(),
       };
       this.rooms.set(code, room);
       this.clientRoom.set(ws, { roomCode: code, playerId: userId });
@@ -282,6 +301,7 @@ export class MultiplayerServer {
         drsState: createInitialDrsState(),
         answeredBallIndex: 0,
         overCursor: 0,
+        currentOver: 1,
         overDone: false,
       };
       room.players.push(player);
@@ -312,6 +332,7 @@ export class MultiplayerServer {
       if (!ref) return;
       const room = this.rooms.get(ref.roomCode);
       if (!room || room.state !== 'playing') return;
+      if (room.settings.mode === 'time_attack') return; // Fixed clock; no wide extra time
       const player = room.players.find((p) => p.id === ref.playerId);
       if (!player || player.overDone) return;
       const cur = room.overDeliveries[player.overCursor];
@@ -329,6 +350,22 @@ export class MultiplayerServer {
       if (!room || room.state !== 'playing') return;
       const player = room.players.find((p) => p.id === ref.playerId);
       if (!player || player.overDone) return;
+
+      if (room.settings.mode === 'time_attack') {
+        const cached = this.getOrCreateCachedOver(room, player.currentOver);
+        const cur = cached.deliveries[player.overCursor];
+        if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
+        player.overCursor++;
+        if (player.overCursor >= cached.deliveries.length) {
+          player.currentOver++;
+          player.overCursor = 0;
+          player.drsState = createInitialDrsState();
+        }
+        const nextCached = this.getOrCreateCachedOver(room, player.currentOver);
+        this.sendCachedBallToPlayer(room, player, nextCached, nextCached.deliveries[player.overCursor]);
+        return;
+      }
+
       const cur = room.overDeliveries[player.overCursor];
       if (!cur || Number(msg.ballIndex) !== cur.ballIndex) return;
       this.applyWideExtraTime(room, cur);
@@ -351,11 +388,18 @@ export class MultiplayerServer {
       const ref = this.clientRoom.get(ws);
       if (!ref) return;
       const room = this.rooms.get(ref.roomCode);
-      if (!room || room.state !== 'playing') return;
+      if (!room) return;
+      const isTimeAttack = room.settings.mode === 'time_attack';
+      // In Time Attack, allow a tiny 500ms network grace for a decision chosen right at 0:00
+      if (room.state !== 'playing' && !(isTimeAttack && room.state === 'finished' && Date.now() <= room.matchDeadlineAt + 500)) {
+        return;
+      }
 
       const player = room.players.find((p) => p.id === ref.playerId);
       if (!player || player.overDone) return;
-      const delivery = room.overDeliveries[player.overCursor];
+      const delivery = isTimeAttack
+        ? this.getOrCreateCachedOver(room, player.currentOver).deliveries[player.overCursor]
+        : room.overDeliveries[player.overCursor];
       const ballIndex = Number(msg.ballIndex);
       if (!delivery || ballIndex !== delivery.ballIndex || player.answeredBallIndex === ballIndex) return;
 
@@ -372,6 +416,13 @@ export class MultiplayerServer {
         ballIndex,
         players: this.toSummary(room.players),
       });
+      if (isTimeAttack && room.state === 'finished') {
+        this.broadcast(room, {
+          type: 'match_end',
+          mode: 'time_attack',
+          standings: this.toSummary(room.players),
+        });
+      }
     }
   }
 
@@ -418,6 +469,7 @@ export class MultiplayerServer {
       drsState: createInitialDrsState(),
       answeredBallIndex: 0,
       overCursor: 0,
+      currentOver: 1,
       overDone: false,
     }));
 
@@ -441,6 +493,7 @@ export class MultiplayerServer {
           botReactionSec: 1.2 + Math.random() * 2.3,
           answeredBallIndex: 0,
           overCursor: 0,
+          currentOver: 1,
           overDone: false,
         });
       }
@@ -459,6 +512,8 @@ export class MultiplayerServer {
       overPlan: null,
       overDeliveries: [],
       overDeadlineAt: 0,
+      matchDeadlineAt: 0,
+      overCache: new Map(),
     };
 
     this.rooms.set(code, room);
@@ -574,10 +629,16 @@ export class MultiplayerServer {
   private startMatch(room: Room): void {
     this.clearLobbyTimers(room);
     clearTimeout(room.overTimer);
+    clearTimeout(room.matchTimer);
     room.state = 'playing';
     room.matchSeed = Math.floor(Math.random() * 900000) + 100000;
     room.currentOver = 1;
     room.ballIndex = 0;
+    room.overCache.clear();
+    const isTimeAttack = room.settings.mode === 'time_attack';
+    const durationMin = room.settings.durationMin === 5 ? 5 : 3;
+    room.matchDeadlineAt = isTimeAttack ? Date.now() + durationMin * 60_000 : 0;
+
     for (const p of room.players) {
       p.points = 0;
       p.correct = 0;
@@ -586,6 +647,7 @@ export class MultiplayerServer {
       p.drsState = createInitialDrsState();
       p.answeredBallIndex = 0;
       p.overCursor = 0;
+      p.currentOver = 1;
       p.overDone = false;
     }
     this.broadcast(room, {
@@ -595,8 +657,105 @@ export class MultiplayerServer {
       matchSeed: room.matchSeed,
       settings: room.settings,
       players: this.toSummary(room.players),
+      matchDeadlineAt: room.matchDeadlineAt,
+      serverNow: Date.now(),
     });
+
+    if (isTimeAttack) {
+      const over1 = this.getOrCreateCachedOver(room, 1);
+      room.matchTimer = setTimeout(() => this.finishTimeAttackMatch(room), durationMin * 60_000);
+      for (const p of room.players) {
+        if (!p.isBot && !p.disconnected && over1.deliveries.length > 0) {
+          this.sendCachedBallToPlayer(room, p, over1, over1.deliveries[0]);
+        }
+      }
+      return;
+    }
     this.startOver(room, 1);
+  }
+
+  private getOrCreateCachedOver(room: Room, overNum: number): CachedOver {
+    const existing = room.overCache.get(overNum);
+    if (existing) return existing;
+
+    const plan = planOver(hashSeed(room.matchSeed, overNum));
+    const deliveries: OverDelivery[] = [];
+    const callMode = room.settings.callMode ?? 'lbw_wides';
+    let legalCount = 0;
+    let seq = 0;
+    while (legalCount < 6 && seq < 12) {
+      seq++;
+      const ballInOver = legalCount + 1;
+      // Deterministic unique ballIndex per (overNum, seq) so players never collide across overs
+      const ballIndex = overNum * 100 + seq;
+      const swapped = plan.switchAtBall !== null && ballInOver >= plan.switchAtBall;
+      const bowlingSide = swapped
+        ? plan.initialSide === 'over'
+          ? 'around'
+          : 'over'
+        : plan.initialSide;
+      const ballSeed = hashSeed(room.matchSeed, overNum, ballInOver, ballIndex);
+      const target = targetForBall(plan, ballInOver, 'realistic');
+      const gen = generateDelivery({
+        seed: ballSeed,
+        bowler: plan.bowler,
+        bowlingSide,
+        batsmanHand: plan.batsmanHand,
+        conditions: room.settings.conditions,
+        pitch: room.settings.pitch,
+        format: room.settings.format,
+        difficulty: 'realistic',
+        forcedTarget: target,
+        callMode,
+      });
+      deliveries.push({
+        ballIndex,
+        ballInOver,
+        ballSeed,
+        bowlingSide,
+        target,
+        verdict: gen.verdict,
+        switchNotice: plan.switchAtBall === ballInOver,
+      });
+      if (gen.verdict.truth !== 'WIDE') {
+        legalCount++;
+      }
+    }
+    const cached: CachedOver = { overNum, plan, deliveries };
+    room.overCache.set(overNum, cached);
+    return cached;
+  }
+
+  private sendCachedBallToPlayer(room: Room, player: RoomPlayer, cached: CachedOver, d: OverDelivery): void {
+    if (!player.ws) return;
+    this.send(player.ws, {
+      type: 'ball_start',
+      ballIndex: d.ballIndex,
+      over: cached.overNum,
+      ballInOver: d.ballInOver,
+      totalBalls: 0,
+      ballSeed: d.ballSeed,
+      bowler: cached.plan.bowler,
+      bowlingSide: d.bowlingSide,
+      batsmanHand: cached.plan.batsmanHand,
+      switchNotice: d.switchNotice,
+      target: d.target,
+      callMode: room.settings.callMode ?? 'lbw_wides',
+      overDeadlineAt: 0,
+      matchDeadlineAt: room.matchDeadlineAt,
+      serverNow: Date.now(),
+    });
+  }
+
+  private finishTimeAttackMatch(room: Room): void {
+    clearTimeout(room.matchTimer);
+    if (room.state !== 'playing') return;
+    room.state = 'finished';
+    this.broadcast(room, {
+      type: 'match_end',
+      mode: 'time_attack',
+      standings: this.toSummary(room.players),
+    });
   }
 
   private startOver(room: Room, overNum: number): void {
@@ -761,7 +920,7 @@ export class MultiplayerServer {
     });
     player.drsState = drs.nextDrsState;
 
-    if (!player.isBot && drs.reviewed && room.state === 'playing' && room.overDeadlineAt > 0) {
+    if (room.settings.mode !== 'time_attack' && !player.isBot && drs.reviewed && room.state === 'playing' && room.overDeadlineAt > 0) {
       room.overDeadlineAt += DRS_EXTRA_TIME_MS;
       clearTimeout(room.overTimer);
       this.clearBotTimers(room);
@@ -885,6 +1044,7 @@ export class MultiplayerServer {
     if (!anyHumanLeft) {
       this.clearLobbyTimers(room);
       clearTimeout(room.overTimer);
+      clearTimeout(room.matchTimer);
       this.clearBotTimers(room);
       this.rooms.delete(room.code);
       return;
@@ -893,7 +1053,7 @@ export class MultiplayerServer {
     if (room.state === 'lobby') {
       this.updatePrivateLobbyTimers(room);
       this.broadcastRoomState(room);
-    } else if (room.state === 'playing') {
+    } else if (room.state === 'playing' && room.settings.mode !== 'time_attack') {
       this.checkAllOverDone(room);
     }
   }
