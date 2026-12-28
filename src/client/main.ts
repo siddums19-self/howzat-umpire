@@ -696,8 +696,10 @@ function bowlNextBall(): void {
   audio.unlock();
   audio.playUiClick();
 
-  const totalBalls = matchSettings.overs * 6;
-  if (!matchSettings.streakMode && legalBallsJudged >= totalBalls) {
+  const dailyBallLimit = Boolean(activeDailyChallenge && !matchSettings.streakMode);
+  const totalBalls = dailyBallLimit ? activeDailyChallenge!.maxBalls : matchSettings.overs * 6;
+  const countedBalls = dailyBallLimit ? ballsJudged : legalBallsJudged;
+  if (!matchSettings.streakMode && countedBalls >= totalBalls) {
     uiState = 'match_over';
     renderHud();
     return;
@@ -734,7 +736,9 @@ function bowlNextBall(): void {
 
   sideSwitchNotice =
     wasWideRepeat
-      ? 'Wide — extra ball to be bowled!'
+      ? dailyBallLimit
+        ? 'Wide — counts toward ball limit!'
+        : 'Wide — extra ball to be bowled!'
       : overPlan.switchAtBall === ballInOver
         ? `Bowler switches to ${bowlingSide} the wicket!`
         : '';
@@ -942,8 +946,10 @@ function submitDecision(decision: UmpireDecision | null, overrideTime?: number):
   pendingReplayCorrect = res.correct;
   // No beep on the umpire's call: the crowd reacts to the decision instead
 
+  const dailyBallLimit = Boolean(activeDailyChallenge && !matchSettings.streakMode);
   const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
-  let matchCompleted = matchSettings.streakMode ? (!res.correct && !lifeBurnedThisBall) : legalBallsJudged >= totalBalls;
+  const countedBalls = dailyBallLimit ? ballsJudged : legalBallsJudged;
+  let matchCompleted = matchSettings.streakMode ? (!res.correct && !lifeBurnedThisBall) : countedBalls >= totalBalls;
   if (activeDailyChallenge) {
     const wrongCount = ballsJudged - correctCount;
     const tooManyWrong =
@@ -1161,7 +1167,10 @@ const OVER_COLORS = ['#f8fafc', '#facc15', '#38bdf8', '#f472b6', '#4ade80', '#fb
 
 /** Bowler for the over about to start (null mid-over). */
 function upcomingOver(): { over: number; plan: OverPlan } | null {
-  if (!matchSettings.streakMode && legalBallsJudged >= matchSettings.overs * 6) return null;
+  const dailyBallLimit = Boolean(activeDailyChallenge && !matchSettings.streakMode);
+  const totalBalls = dailyBallLimit ? activeDailyChallenge!.maxBalls : matchSettings.overs * 6;
+  const countedBalls = dailyBallLimit ? ballsJudged : legalBallsJudged;
+  if (!matchSettings.streakMode && countedBalls >= totalBalls) return null;
   if (ballInOver === 0) return { over: currentOver, plan: overPlan };
   if (ballInOver >= 6 && !repeatBallForWide) return { over: currentOver + 1, plan: planOver(hashSeed(matchSeed, currentOver + 1)) };
   return null;
@@ -1219,6 +1228,11 @@ function overBallText(): string {
     hidePending && !repeatBallForWide ? Math.max(0, legalBallsJudged - 1) : legalBallsJudged;
   const oversDone = Math.floor(completedLegal / 6);
   const ballsDone = completedLegal % 6;
+  if (activeDailyChallenge && !matchSettings.streakMode) {
+    const shownJudged = hidePending && pendingReplayCorrect !== null ? Math.max(0, ballsJudged - 1) : ballsJudged;
+    const wides = Math.max(0, shownJudged - completedLegal);
+    if (wides > 0) return `${oversDone}.${ballsDone} + ${wides}w`;
+  }
   return `${oversDone}.${ballsDone}`;
 }
 
@@ -1257,7 +1271,7 @@ function scoringPopupHtml(): string {
         <ul style="margin:0 0 10px 18px;padding:0;font-size:13px;line-height:1.45;">
           <li><strong>Today's Goal:</strong> ${activeDailyChallenge.description}</li>
           <li><strong>Conditions:</strong> ${activeDailyChallenge.pitch.toUpperCase()} pitch · ${activeDailyChallenge.conditions.toUpperCase()} · ${bowlerRule}${dayInfo}${ballInfo}</li>
-          <li><strong>${activeDailyChallenge.goalType === 'streak' ? 'Timer' : 'Limit'}:</strong> ${activeDailyChallenge.goalType === 'streak' ? '' : `${activeDailyChallenge.maxBalls} balls · `}<strong>${limitSec.toFixed(1)}s</strong> per decision</li>
+          <li><strong>${activeDailyChallenge.goalType === 'streak' ? 'Timer' : 'Limit'}:</strong> ${activeDailyChallenge.goalType === 'streak' ? '' : `${activeDailyChallenge.maxBalls} balls (incl. wides) · `}<strong>${limitSec.toFixed(1)}s</strong> per decision</li>
           ${viewRule}
           ${wrongRule}
           ${drsFailRule}
@@ -1312,8 +1326,12 @@ function renderHud(caption = ''): void {
   const shownFastCorrect = snap ? snap.fastCorrect : fastCorrectCount;
   scene.updateScoreboard(overBallText(), shownPoints, uiState === 'deciding' ? activeDecisionLimit() : null, lastSpeedKmh);
   const accuracy = shownJudged > 0 ? Math.round((shownCorrect / shownJudged) * 100) : 0;
+  const dailyBallLimit = Boolean(activeDailyChallenge && !matchSettings.streakMode);
   const totalBalls = activeDailyChallenge ? activeDailyChallenge.maxBalls : matchSettings.overs * 6;
-  const ballsRemaining = Math.max(0, totalBalls - (snap ? snap.legalBalls : legalBallsJudged));
+  const ballsRemaining = Math.max(
+    0,
+    totalBalls - (dailyBallLimit ? shownJudged : (snap ? snap.legalBalls : legalBallsJudged))
+  );
   const bowlerText = currentParams
     ? `${currentParams.bowler.name}, ${bowlerTypeLabel(currentParams.bowler)}, ${currentParams.bowlingSide} the wicket`
     : 'Ready at the crease';
@@ -1447,12 +1465,18 @@ function renderHud(caption = ''): void {
         const failReason = !dailyCompleted && currentVerdict && activeDailyChallenge.streakMode
           ? `<div style="font-size:13px;font-weight:700;color:#b91c1c;margin-top:5px;">Last ball: ${currentVerdict.reason}</div>${movementHtml()}`
           : '';
+        const widesCount = Math.max(0, ballsJudged - legalBallsJudged);
+        const dailyOversSummary =
+          !activeDailyChallenge.streakMode && widesCount > 0
+            ? `<div>Overs: <strong>${Math.floor(legalBallsJudged / 6)}.${legalBallsJudged % 6} + ${widesCount} ${widesCount === 1 ? 'wide' : 'wides'}</strong></div>`
+            : '';
         centerHtml = `
           <div class="result-card" style="min-width:280px;">
             <div style="font-size:22px;font-weight:900;margin-bottom:6px;color:${dailyCompleted ? '#15803d' : '#b91c1c'};">${dailyCompleted ? '🎉 Challenge Completed!' : '❌ Challenge Failed'}</div>
             <div style="font-size:13px;opacity:0.85;margin-bottom:6px;">${activeDailyChallenge.description}</div>
             <div>Progress: <strong>${curVal}/${activeDailyChallenge.goalValue}</strong> &nbsp;|&nbsp; Points: <strong>${totalPoints}</strong></div>
             <div>Accuracy: <strong>${accuracy}%</strong> (${correctCount}/${ballsJudged})</div>
+            ${dailyOversSummary}
             ${failReason}
             <div><button id="btn-share-result" class="btn-share-result">📤 Share Result</button></div>
           </div>
